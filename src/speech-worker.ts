@@ -1,40 +1,59 @@
-// The speech engine's own process (started by ./speech.ts): it loads one transcribe.cpp model (GGUF) and
-// transcribes what it's sent, one at a time, so a long transcription never stalls the chat server. Messages
-// over Node's IPC channel (advanced serialization, so the audio travels as a Float32Array):
+// The speech engine's own process (started by ./speech.ts): it loads transcribe.cpp models (GGUF) as they're
+// first asked for and keeps them, and works through requests one at a time, so a long transcription never
+// stalls the chat server. Messages over Node's IPC channel (advanced serialization, so the audio travels as a
+// Float32Array of 16 kHz mono samples):
 //
-//   in   { id, pcm: Float32Array (16 kHz mono), language?: string }
-//   out  { ready: true, backend } once the model is loaded, or { failed: message }
-//        { id, text, language } or { id, error }
+//   in   { id, op: "transcribe", model, pcm, language? }   → { id, text, language }
+//        { id, op: "identify", model, pcm, allowed }        → { id, code, share } (share: how sure, within allowed)
+//   out  { id, error } when it fails
 
 import { TranscribeModel } from "transcribe-cpp";
 
-type Request = { id: number; pcm: Float32Array; language?: string };
+type Request =
+  | { id: number; op: "transcribe"; model: string; pcm: Float32Array; language?: string }
+  | { id: number; op: "identify"; model: string; pcm: Float32Array; allowed: string[] };
 
+const backend = (process.argv[2] ?? "auto") as "auto";
+const models = new Map<string, Promise<TranscribeModel>>();
 const send = (message: unknown) => process.send?.(message);
-const [model, backend = "auto"] = process.argv.slice(2);
 
-let loaded: TranscribeModel;
-try {
-  loaded = await TranscribeModel.load(model!, { backend: backend as "auto" });
-  send({ ready: true, backend: (loaded as unknown as { device?: { name?: string } }).device?.name ?? backend });
-} catch (error) {
-  send({ failed: (error as Error).message });
-  process.exit(1);
+function model(file: string): Promise<TranscribeModel> {
+  let loading = models.get(file);
+  if (!loading) {
+    loading = TranscribeModel.load(file, { backend });
+    models.set(file, loading);
+    loading.catch(() => models.delete(file)); // tried again next time
+  }
+  return loading;
 }
 
 let queue: Promise<unknown> = Promise.resolve();
-process.on("message", (message: Request) => {
+process.on("message", (request: Request) => {
   queue = queue.then(async () => {
     try {
-      const result = await loaded.transcribe(message.pcm, message.language ? { language: message.language } : {});
-      send({ id: message.id, text: result.text, language: result.language });
+      const loaded = await model(request.model);
+      if (request.op === "identify") {
+        const session = loaded.createLangIdSession();
+        try {
+          const result = await session.run(request.pcm, { allowed: request.allowed });
+          send({ id: request.id, code: result.code, share: result.allowedMass });
+        } finally {
+          session.dispose();
+        }
+      } else {
+        const result = await loaded.transcribe(request.pcm, request.language ? { language: request.language } : {});
+        send({ id: request.id, text: result.text, language: result.language });
+      }
     } catch (error) {
-      send({ id: message.id, error: (error as Error).message });
+      send({ id: request.id, error: (error as Error).message });
     }
   });
 });
+send({ ready: true });
 // the server went away: so does this
 process.on("disconnect", () => {
-  loaded.dispose();
-  process.exit(0);
+  void Promise.all(models.values())
+    .then((loaded) => loaded.forEach((m) => m.dispose()))
+    .catch(() => {})
+    .finally(() => process.exit(0));
 });
