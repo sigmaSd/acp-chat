@@ -96,6 +96,9 @@ light or dark colours. Right-to-left text (Arabic, Hebrew…) runs right to left
 direction of its first words, in `--chat-rtl-font` at `--chat-rtl-size` where the page sets them. Answers are shown as text with a little Markdown, never as HTML, since the model
 reads text written by others. Links go only to http and https.
 
+**Switching agents** in the middle of a chat keeps the chat: the new agent gets the chat so far (as when a
+saved chat can't be resumed), and the history stays as it is. Before anything's asked, a new chat starts.
+
 **Saved chats**: give `chatServer` a `store` (a folder) and every conversation is saved as it goes
 ([src/store.ts](src/store.ts)), one JSON file each, readable by the user only. The panel then has
 **History** (open a chat to read it and go on, or delete it), and `chat.reopen(key)` opens the latest

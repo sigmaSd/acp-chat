@@ -235,6 +235,58 @@ test("element: a vocalized right-to-left line is a quote of its own; prose stays
   expect(markdown(`The word ${vocalized.split(" ")[0]} means went.`, null)).not.toContain("quote");
 });
 
+test("server: a chat goes on with another agent, which gets the chat so far; same chat, same history", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "acp-chat-switch-"));
+  const other: AgentSpec = { ...fake, id: "other", label: "Other" };
+  const server = chatServer({ agents: [fake, other], cwd, setup, store: folder });
+  try {
+    const created = await server.handle(
+      call("sessions", { json: { agent: "fake", context: "About hn/1." } }),
+    );
+    const { id } = (await created!.json()) as { id: string };
+    await events((await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } })))!);
+
+    const switched = await server.handle(
+      call(`sessions/${id}/agent`, { json: { agent: "other", settings: { model: "large" } } }),
+    );
+    expect(switched!.status).toBe(200);
+    const body = (await switched!.json()) as {
+      id: string;
+      settings: { category: string; current: string }[];
+    };
+    expect(body.id).toBe(id);
+    expect(body.settings.find((o) => o.category === "model")?.current).toBe("large");
+
+    const shown = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "show" } })))!,
+    );
+    const prompt = JSON.parse((shown[0] as { text: string }).text).prompt as string;
+    expect(prompt).toContain("About hn/1.");
+    expect(prompt).toContain("User: hello");
+    expect(prompt).toContain("You answered: Hello");
+    expect(prompt.endsWith("show")).toBe(true);
+
+    const saved = (await (await server.handle(call(`chats/${id}`)))!.json()) as {
+      chat: { agent: string; messages: { role: string; text: string }[] };
+    };
+    expect(saved.chat.agent).toBe("other");
+    expect(saved.chat.messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual([
+      "hello",
+      "show",
+    ]);
+    // the same agent again: nothing changes; an unknown one: refused
+    expect((await server.handle(call(`sessions/${id}/agent`, { json: { agent: "other" } })))!.status).toBe(
+      200,
+    );
+    expect((await server.handle(call(`sessions/${id}/agent`, { json: { agent: "nobody" } })))!.status).toBe(
+      400,
+    );
+  } finally {
+    server.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test("server: the page's context goes before each message it comes with, and isn't saved as typed", async () => {
   const folder = mkdtempSync(join(tmpdir(), "acp-chat-context-"));
   const server = chatServer({ agents: [fake], cwd, setup, store: folder });

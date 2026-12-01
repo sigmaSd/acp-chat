@@ -266,6 +266,8 @@ export class AcpChat extends HTMLElement {
   #opening: Promise<string | null> | null = null;
   /** Bumped by every new conversation, so one still opening for an older one is dropped. */
   #generation = 0;
+  /** The agent the conversation shown talks to (the menu may be on another while switching). */
+  #agent = "";
   /** What the conversation is about: the agent gets it with the first message. Kept for "New chat". */
   #startedWith = "";
   /** What the conversation is about, as the page said (to find it again in the history). */
@@ -351,10 +353,9 @@ export class AcpChat extends HTMLElement {
       } catch {
         // storage off: the choice lasts for this page only
       }
-      const talking = !this.empty;
-      this.start(this.#startedWith, undefined, this.#about ?? undefined);
-      if (talking)
-        this.#note(`Now talking to ${this.#picker.selectedOptions[0]?.textContent ?? this.#picker.value}.`);
+      // mid-chat: the same chat goes on with the other agent; before anything's asked, a fresh one
+      if (!this.empty && this.#session) void this.#switchAgent(this.#session);
+      else this.start(this.#startedWith, undefined, this.#about ?? undefined);
     });
   }
 
@@ -570,6 +571,7 @@ export class AcpChat extends HTMLElement {
         return null;
       }
       this.#session = created.id;
+      this.#agent = agent;
       this.#showSettings(created.settings);
       try {
         localStorage.setItem(MENUS_KEY + agent, JSON.stringify(created.settings));
@@ -836,7 +838,8 @@ export class AcpChat extends HTMLElement {
     this.#about = chat.about ?? null;
     this.dispatchEvent(new CustomEvent("about", { detail: this.#about }));
     if ([...this.#picker.options].some((option) => option.value === chat.agent && !option.disabled)) {
-      this.#picker.value = chat.agent; // no change event: that would start a new conversation
+      this.#picker.value = chat.agent; // no change event: that would switch the agent
+      this.#agent = chat.agent;
     }
     this.#log.replaceChildren(this.#hint);
     this.#hint.hidden = chat.messages.length > 0;
@@ -863,6 +866,40 @@ export class AcpChat extends HTMLElement {
         return null;
       }
     })();
+  }
+
+  /**
+   * The chat shown, gone on with the agent now chosen: the same chat and history, the new agent given the
+   * chat so far (it remembers none of it). If that fails, the menu goes back to the agent it has.
+   */
+  async #switchAgent(session: string): Promise<void> {
+    const agent = this.#picker.value;
+    const label = this.#picker.selectedOptions[0]?.textContent ?? agent;
+    this.#showSettings(this.#lastMenus(agent), true);
+    this.#picker.disabled = true;
+    try {
+      await this.#opening; // still opening on the server: wait for it
+      const switched = (await this.#call("POST", `sessions/${session}/agent`, {
+        agent,
+        settings: this.#saved(agent),
+      })) as { settings: SessionOption[] };
+      if (session !== this.#session) return;
+      this.#agent = agent;
+      this.#showSettings(switched.settings);
+      try {
+        localStorage.setItem(MENUS_KEY + agent, JSON.stringify(switched.settings));
+      } catch {
+        // storage off or full
+      }
+      this.#note(`Now talking to ${label}, with the chat so far.`);
+    } catch (error) {
+      if (session !== this.#session) return;
+      this.#picker.value = this.#agent;
+      this.#showSettings(this.#shown);
+      this.#note(`Couldn't switch to ${label}: ${(error as Error).message}`);
+    } finally {
+      this.#picker.disabled = this.#answering !== null;
+    }
   }
 
   /**

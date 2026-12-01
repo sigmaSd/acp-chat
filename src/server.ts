@@ -9,6 +9,8 @@
 //                                            conversation, with the settings the page may change
 //   POST   <prefix>sessions/<id>/open       → {id, agent, settings, resumed}: a saved one, ready to go on
 //   POST   <prefix>sessions/<id>/settings   {id, value} → {settings}: change one (its model, its effort)
+//   POST   <prefix>sessions/<id>/agent      {agent, settings?} → {id, agent, settings}: go on with another agent,
+//                                            which gets the chat so far (same chat, same history)
 //   POST   <prefix>sessions/<id>/messages   {text, context?} → the answer, one JSON event per line (WireEvent);
 //                                            `context`: what the page shows now, for this message only
 //   POST   <prefix>sessions/<id>/cancel     stops the answer
@@ -329,7 +331,7 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       return failure(405, "GET, PATCH or DELETE");
     }
 
-    const route = /^sessions(?:\/([0-9a-f-]{36})(?:\/(messages|cancel|settings|open))?)?$/.exec(path);
+    const route = /^sessions(?:\/([0-9a-f-]{36})(?:\/(messages|cancel|settings|open|agent))?)?$/.exec(path);
     if (!route) return failure(404, "no such route");
     const [, id, action] = route;
     if (method === "POST" && !(request.headers.get("content-type") ?? "").startsWith("application/json")) {
@@ -409,6 +411,35 @@ export function chatServer(options: ChatServerOptions): ChatServer {
         agent: conversation.session.agent.name,
         settings: visible(conversation.session),
         resumed: found.resumed,
+      });
+    }
+    if (action === "agent") {
+      const body = await json<{ agent?: unknown; settings?: Record<string, unknown> }>(request);
+      const spec = options.agents.find((candidate) => candidate.id === body?.agent);
+      if (!spec) return failure(400, `no agent "${String(body?.agent)}"`);
+      if (conversation.busy) return failure(409, "still answering: switch after");
+      if (spec.id !== conversation.chat.agent) {
+        try {
+          const agent = await agentFor(spec);
+          const session = await agent.newSession();
+          await apply(session, body?.settings ?? {});
+          conversation.session.agent.forget(conversation.session);
+          conversation.session = session;
+          // the new agent knows nothing of it: the chat so far goes before the next message
+          conversation.context =
+            conversation.chat.messages.length > 0 ? replay(conversation.chat) : conversation.chat.context;
+          conversation.chat.agent = spec.id;
+          conversation.chat.session = session.id;
+          conversation.chat.settings = settingsOf(session);
+          save(conversation.chat);
+        } catch (error) {
+          return failure(502, (error as Error).message);
+        }
+      }
+      return Response.json({
+        id,
+        agent: conversation.session.agent.name,
+        settings: visible(conversation.session),
       });
     }
     if (action === "settings") {
