@@ -10,6 +10,11 @@ npm install @sigmasd/acp-chat
 
 Website: https://sigmasd.github.io/acp-chat/ · releases and their notes: [docs/releases](docs/releases).
 
+![A chat panel beside a page of Hacker News summaries. The question asks what people made of a story; the answer lists the two tool calls it made (the day, the thread), then answers in two sentences with a numbered citation.](https://raw.githubusercontent.com/sigmaSd/acp-chat/main/site/assets/digest.webp)
+
+*acp-chat in digest, an app that summarises Hacker News: Codex reads the day and the thread with the app's
+own tools, then answers with a citation.*
+
 ```ts
 import { Agent, claude } from "@sigmasd/acp-chat";
 
