@@ -41,7 +41,10 @@ process.on("message", (request: Request) => {
           session.dispose();
         }
       } else {
-        const result = await loaded.transcribe(request.pcm, request.language ? { language: request.language } : {});
+        const result = await loaded.transcribe(
+          request.pcm,
+          request.language ? { language: request.language } : {},
+        );
         send({ id: request.id, text: result.text, language: result.language });
       }
     } catch (error) {

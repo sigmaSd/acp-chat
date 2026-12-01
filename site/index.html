@@ -95,8 +95,11 @@
       </section>
 
       <h2 id="start">Get started</h2>
-      <p>Install it, with the agents you want beside it (opencode goes on the PATH):</p>
-      <pre><code class="shell"><span class="f">npm</span> <span class="k">install</span> <span class="s">@sigmasd/acp-chat</span>
+      <p>
+        Install it from its latest release (npm comes later), with the agents you want beside it (opencode
+        goes on the PATH):
+      </p>
+      <pre><code class="shell"><span class="f">npm</span> <span class="k">install</span> <span class="s">https://github.com/sigmaSd/acp-chat/releases/download/v0.1.0/sigmasd-acp-chat-0.1.0.tgz</span>
 <span class="f">npm</span> <span class="k">install</span> <span class="s">@agentclientprotocol/claude-agent-acp</span> <span class="s">@agentclientprotocol/codex-acp</span></code></pre>
       <p>On your server, give the chat its routes:</p>
       <pre><code class="js"><span class="k">import</span> { chatServer, claude, codex, opencode } <span class="k">from</span> <span class="s">&quot;@sigmasd/acp-chat&quot;</span>;

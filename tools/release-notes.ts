@@ -15,7 +15,7 @@ export function releaseNotes(markdown: string, tag: string, ref: string): string
 
 ---
 
-**Install:** \`npm install @sigmasd/acp-chat@${tag.replace(/^v/, "")}\` · how to use it: ${SITE}
+**Install:** \`npm install https://github.com/${REPO}/releases/download/${tag}/sigmasd-acp-chat-${tag.replace(/^v/, "")}.tgz\` (the package attached below) · how to use it: ${SITE}
 `;
 }
 

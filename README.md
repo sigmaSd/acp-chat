@@ -5,8 +5,11 @@ Chat with Claude, Codex or opencode from a Node app, through the
 tools. The app uses your subscriptions through the agents themselves; no model API keys.
 
 ```sh
-npm install @sigmasd/acp-chat
+npm install https://github.com/sigmaSd/acp-chat/releases/download/v0.1.0/sigmasd-acp-chat-0.1.0.tgz
 ```
+
+(the package attached to the latest [release](https://github.com/sigmaSd/acp-chat/releases); on npm, as
+`@sigmasd/acp-chat`, soon)
 
 Website: https://sigmasd.github.io/acp-chat/ · releases and their notes: [docs/releases](docs/releases).
 
@@ -228,7 +231,8 @@ web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, cod
 
 ## Using it from an app
 
-`npm install @sigmasd/acp-chat` (Node 24.11 or later), and the agents you want beside it: the adapters
+Install the package attached to a [release](https://github.com/sigmaSd/acp-chat/releases) (Node 24.11 or
+later; on npm as `@sigmasd/acp-chat` soon), and the agents you want beside it: the adapters
 `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`, opencode on the PATH. The
 package is built JavaScript with its types (`vp pack`, dist/); `chatServer` serves the panel as one file.
 

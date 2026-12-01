@@ -1,5 +1,7 @@
-# A v* tag (v0.1.0, matching package.json's version): checked and tested, published to npm, and a GitHub
-# release made with the notes written by hand for it (docs/releases/<tag>.md): no notes, no release.
+# A v* tag (v0.1.0, matching package.json's version): checked and tested, a GitHub release made with the
+# notes written by hand for it (docs/releases/<tag>.md: no notes, no release) and the package attached, then
+# published to npm once that's switched on: the repository variable NPM_PUBLISH set to true (Settings →
+# Secrets and variables → Actions → Variables). Until then the npm step is skipped.
 #
 # npm trusts this workflow (trusted publishing: npmjs.com → @sigmasd/acp-chat → Settings → Trusted Publisher:
 # GitHub Actions, sigmaSd/acp-chat with that capital S, release.yml), so no npm token is stored and no 2FA is
@@ -44,7 +46,14 @@ jobs:
       - run: pnpm exec vp test
       # pnpm pack runs `vp pack` (prepack) and puts publishConfig's exports (dist/) in the package
       - run: pnpm pack --pack-destination "$RUNNER_TEMP"
+      - name: The GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/*.tgz \
+            --title "acp-chat ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
       - name: Publish to npm (trusted publishing needs npm 11.5.1 or later; Node 24 ships 11.19)
+        if: vars.NPM_PUBLISH == 'true'
         run: |
           name=$(node -p 'require("./package.json").name')
           version=$(node -p 'require("./package.json").version')
@@ -53,9 +62,3 @@ jobs:
           else
             npm publish "$RUNNER_TEMP"/*.tgz --access public
           fi
-      - name: The GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/*.tgz \
-            --title "acp-chat ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
