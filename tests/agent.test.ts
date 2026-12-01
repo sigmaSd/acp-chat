@@ -298,3 +298,43 @@ test("tools: a call's arguments and answer come through, however the agent sends
     agent.close();
   }
 });
+
+test("web: off unless the setup allows it; then each agent gets its own web tools, and the policy lets them", () => {
+  const web: Setup = { ...setup, web: true };
+  const claudeOptions = (s: Setup) =>
+    (claude({ command: "x" }).prepare(s).sessionMeta as { claudeCode: { options: { tools: string[] } } })
+      .claudeCode.options.tools;
+  expect(claudeOptions(setup)).toEqual([]);
+  expect(claudeOptions(web)).toEqual(["WebSearch", "WebFetch"]);
+  const codexSearch = (s: Setup) =>
+    JSON.parse(codex({ command: "x" }).prepare(s).env!.CODEX_CONFIG!).web_search;
+  expect(codexSearch(setup)).toBe("disabled");
+  expect(codexSearch(web)).toBe("live");
+  const opencodeConfig = (s: Setup) =>
+    JSON.parse(opencode({ command: "x" }).prepare(s).env!.OPENCODE_CONFIG_CONTENT!) as {
+      permissions: { action: string; effect: string }[];
+      websearch?: unknown;
+    };
+  expect(opencodeConfig(setup).permissions.some((rule) => rule.action === "websearch")).toBe(false);
+  expect(opencodeConfig(web).permissions).toContainEqual({
+    action: "webfetch",
+    resource: "*",
+    effect: "allow",
+  });
+  expect(opencodeConfig(web).websearch).toEqual({ provider: "tinyfish" });
+
+  expect(toolsOnly(setup)({ title: "WebFetch", kind: "fetch" })).toBe(false);
+  expect(toolsOnly(web)({ title: "Fetch https://example.com", kind: "fetch" })).toBe(true);
+  expect(toolsOnly(web)({ title: "WebSearch" })).toBe(true);
+  expect(toolsOnly(web)({ title: "Bash", kind: "execute" })).toBe(false);
+});
+
+test("policy: a permission asked without a name goes by the name its call was announced with", async () => {
+  const agent = await Agent.start(fake(), { cwd, setup });
+  try {
+    const events = await collect((await agent.newSession()).prompt("untitled"));
+    expect(events).toContainEqual({ type: "text", text: "untitled=yes" });
+  } finally {
+    agent.close();
+  }
+});

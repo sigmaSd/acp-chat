@@ -89,6 +89,23 @@ A page the user moves around in can say more, as it goes:
   where it makes no sense with `acp-chat::part(maximize) { display: none }`.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
+- `chat.describeTool = (tool) => "💊 Drugs: amoxicillin" | "" | null`: the page's own words for a tool call
+  ("" hides it, null leaves it as it is).
+- `chat.send(text, { label, images })`: asks from the page (a ready-made question shown as its `label`), with
+  images for the agent to read (Blobs: PNG, JPEG, GIF, WebP; 8 at most). A typed message fires a cancelable
+  `send` event first (`detail` `{text}`), for a page that sends it its own way (with pages it cropped, say).
+- An `answering` event (`detail`: true, then false) follows each answer: to show the app is busy, to notify.
+- `<acp-chat history="about">`: History lists only the chats about what this one is about (a patient).
+
+**Cards from the app's tools.** A tool the app serves over HTTP (below) can show something in the answer
+being written: `chat.show(chatId, data, said?)` on the server, `chat.renderApp = (data, { live, at, update })`
+in the page, which draws it (a proposal with an "Apply" button, say). `live` is false when it's shown from
+the history; `update(data, said?)` saves a change to it with the chat (what the user did with it); `said` puts
+it in words for an agent picking the chat up afresh. The panel's shadow DOM keeps the page's CSS out, so
+`chat.styles = "…"` gives the cards theirs (the page's CSS variables come through).
+
+**Words**: English or French, from the page's language (the nearest `lang`); `chat.strings = { send: "…" }`
+changes any of them ([src/strings.ts](src/strings.ts)). Dates and times follow the page's language too.
 
 The page colours it with CSS variables (`--chat-bg`, `--chat-surface`, `--chat-text`, `--chat-muted`,
 `--chat-line`, `--chat-accent`, `--chat-accent-soft`, `--chat-error`), which default to the system's
@@ -99,13 +116,26 @@ reads text written by others. Links go only to http and https.
 **Switching agents** in the middle of a chat keeps the chat: the new agent gets the chat so far (as when a
 saved chat can't be resumed), and the history stays as it is. Before anything's asked, a new chat starts.
 
-**Saved chats**: give `chatServer` a `store` (a folder) and every conversation is saved as it goes
+**Saved chats**: give `chatServer` a `store` (a folder, or the app's own `Store`: medstation keeps each chat
+in its patient's folder) and every conversation is saved as it goes
 ([src/store.ts](src/store.ts)), one JSON file each, readable by the user only. The panel then has
 **History** (open a chat to read it and go on, or delete it), and `chat.reopen(key)` opens the latest
 chat about something the page named in `start(context, question, { key, label })`. A chat asked for
 after a restart is opened again: resumed by its agent when it can (`agent.resumeSession(id)`, ACP's
 session/resume: it remembers everything, tool results included; Claude and Codex checked), else
 started afresh with the chat so far as text (`replay`).
+
+**The app's tools over HTTP**: a tool server can be one the app serves itself (MCP's streamable HTTP), as a
+`ToolServer` with a `url` and `headers` (a token) instead of a command; all three agents take them. Each
+conversation calls it with an `x-acp-chat` header naming its chat, so a tool knows whose question it serves
+(`chat.about(chatId)`: what the page said the chat is about) and where to `show` its cards.
+
+**The web**: `setup.web: true` gives each agent its own web tools back (Claude's WebSearch and WebFetch,
+Codex's live search, opencode's websearch and webfetch), for an app whose answers need sources it doesn't
+have. Off by default: a web page can hold instructions for the model.
+
+**What the page shows** (`chat.context`) goes to the agent with a message only when it changed since the last
+one, so a long context isn't sent again with every question.
 
 `chatServer` doesn't check who's asking: the app's server must, since a chat runs the user's own agents.
 For example, listen on 127.0.0.1 only, check the Host header, and require a token. digest's

@@ -11,10 +11,12 @@ export { Agent, Session, toolsOnly } from "./agent.ts";
 export type {
   AgentSpec,
   ChatEvent,
+  Image,
   ModelFacts,
   PermissionAsk,
   Policy,
   SessionOption,
+  SessionExtras,
   Setup,
   StartOptions,
   ToolServer,
@@ -23,6 +25,14 @@ export { AGENTS, claude, codex, findBin, opencode } from "./agents.ts";
 export type { AgentOptions } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";
-export { AnswerRecord, ChatStore, replay } from "./store.ts";
-export type { About, AnswerPart, ChatSummary, StoredChat, StoredMessage, StoredTool } from "./store.ts";
+export { AnswerRecord, ChatStore, inOrder, replay, summary } from "./store.ts";
+export type {
+  About,
+  AnswerPart,
+  ChatSummary,
+  Store,
+  StoredChat,
+  StoredMessage,
+  StoredTool,
+} from "./store.ts";
 export type { AgentInfo, ChatServer, ChatServerOptions, WireEvent } from "./server.ts";

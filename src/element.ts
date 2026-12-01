@@ -11,6 +11,15 @@
 //   <acp-chat maximizable>, chat.maximized            a button to make the chat bigger: a "maximize" event
 //   chat.start(context, question?, about?)           a new conversation about something, optionally asked
 //   chat.reopen(key)                                 the latest saved chat about `key`; false when none
+//   chat.send(text, { label, images })               asks, shown as `label`, with images to read
+//   chat.renderApp = (data, { live, at, update })    draws what the app's tools show (chatServer.show)
+//   chat.describeTool = (tool) => "…" | "" | null      the page's words for a tool call ("": hidden)
+//   chat.styles = "…"                                CSS for what renderApp draws (inside the shadow DOM)
+//   chat.strings = { send: "…" }                     the panel's words (English or French, from `lang`)
+//   <acp-chat history="about">                       History lists the chats about the current subject
+//
+// Events: "answering" (`detail`: true while an answer is written), "send" (typed, about to go: cancelable,
+// for a page that sends it its own way), "about", "tool", "maximize".
 //
 // A link goes to http or https (a new tab), or to `#…` in the page itself. Each tool call of an answer
 // being written fires a "tool" event (`detail`: ToolEvent, what's known of it so far), so the page can
@@ -32,6 +41,13 @@
 import type { SessionOption } from "./agent.ts";
 import type { AgentInfo, WireEvent } from "./server.ts";
 import type { About, AnswerPart, ChatSummary, StoredChat, StoredTool } from "./store.ts";
+import { ENGLISH, fill, stringsFor, type Strings } from "./strings.ts";
+
+export { ENGLISH, FRENCH } from "./strings.ts";
+export type { Strings } from "./strings.ts";
+
+/** Fills in one of the panel's words. */
+type Say = (key: keyof Strings, values?: Record<string, string | number>) => string;
 
 /** A ref the page knows, as a link. */
 export type Cite = (ref: string) => { href: string; title?: string } | null;
@@ -61,12 +77,37 @@ export type ToolEvent = {
   output?: string;
 };
 
+/**
+ * The page's own words for a tool call ("💊 Drugs: amoxicillin"): a string to show instead of the call's name
+ * and arguments, "" to hide it (a card shows it already), null to leave it as it is.
+ */
+export type DescribeTool = (tool: ToolEvent) => string | null | undefined;
+
+/** Where something the app showed is drawn, and what the page can do with it. */
+export type AppContext = {
+  /** Shown as it comes (true), or from the history (false: what it proposed may no longer apply). */
+  live: boolean;
+  /** When it was shown (ms), as saved: a page can treat an old one differently. */
+  at: number;
+  /**
+   * Saves a change to it with the chat (a card applied: what was done), and `said`, what it is now in
+   * words for an agent picking the chat up afresh. Fails when the chat isn't saved.
+   */
+  update(data: unknown, said?: string): Promise<void>;
+};
+
+/** Draws what the app showed in an answer (chatServer's `show`: a tool's proposal, as a card). */
+export type RenderApp = (data: unknown, context: AppContext) => Node | null;
+
+/** A message sent by the page: shown as `label` if given; `images` go with it, for the agent to read. */
+export type SendOptions = { label?: string; images?: Blob[] };
+
 const AGENT_KEY = "acp-chat-agent";
 /** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
 const SETTINGS_KEY = "acp-chat-settings:";
 /** Each agent's menus as last seen (`acp-chat-menus:<agent>`), shown at once while its conversation opens. */
 const MENUS_KEY = "acp-chat-menus:";
-const LABELS: Record<string, string> = { model: "Model", thought_level: "Effort" };
+const LABELS: Record<string, keyof Strings> = { model: "model", thought_level: "effort" };
 /** "Free only" in the model list, as left last. */
 const FREE_KEY = "acp-chat-free-only";
 
@@ -117,8 +158,11 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
 .agent > .text > :last-child { margin-bottom: 0; }
 .agent > .step { font-size: .84rem; color: var(--_muted); margin-bottom: .25rem; }
 .agent > .tools + .text { margin-top: .35rem; }
+/* what the app shows (a card): its own markup, given room */
+.agent > .app { margin: .5rem 0; }
+.user .images { color: var(--_muted); font-size: .85em; }
 .agent p, .agent ul, .agent ol, .agent pre { margin: .55em 0; }
-.agent ul, .agent ol { padding-left: 1.3em; }
+.agent ul, .agent ol { padding-inline-start: 1.3em; }
 .agent li { margin: .15em 0; }
 .agent a { color: var(--_accent); }
 .agent code { font-size: .88em; background: var(--_surface); border: 1px solid var(--_line); border-radius: 4px;
@@ -172,7 +216,7 @@ form { position: relative; display: flex; flex-direction: column; gap: .45rem; p
 .models li[aria-selected="true"] .name::after { content: " ✓"; color: var(--_accent); }
 .models .id { margin-left: auto; font-size: .72rem; color: var(--_muted); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; min-width: 0; }
-.models .tag::before { content: "free"; font-size: .68rem; font-weight: 600; color: var(--_accent);
+.models .tag { font-size: .68rem; font-weight: 600; color: var(--_accent);
   border: 1px solid currentColor; border-radius: 999px; padding: 0 .4rem; }
 .models li.empty { cursor: default; color: var(--_muted); }
 textarea { font: inherit; color: inherit; resize: none; min-height: 2.7rem; max-height: 12rem; field-sizing: content;
@@ -250,6 +294,22 @@ export class AcpChat extends HTMLElement {
   context: (() => string) | null = null;
   /** Checks the right-to-left passages of each finished answer; its verdicts show beside them. */
   check: Check | null = null;
+  /**
+   * CSS for what the page draws inside the panel (renderApp's cards): the panel's shadow DOM keeps the
+   * page's own styles out, though its CSS variables come through.
+   */
+  get styles(): string {
+    return this.#styles.textContent ?? "";
+  }
+
+  set styles(css: string) {
+    this.#styles.textContent = css;
+  }
+
+  /** Draws what the app shows in answers (its tools' proposals, as cards); without it, they're not shown. */
+  renderApp: RenderApp | null = null;
+  /** The page's own words for tool calls. */
+  describeTool: DescribeTool | null = null;
   #log: HTMLElement;
   #input: HTMLTextAreaElement;
   #send: HTMLButtonElement;
@@ -280,7 +340,14 @@ export class AcpChat extends HTMLElement {
   /** The next refresh of the History's spinners. */
   #historyTimer: ReturnType<typeof setTimeout> | undefined;
   #loaded = false;
+  #styles: HTMLStyleElement;
   #agentsLoaded: Promise<void> = Promise.resolve();
+  /** The words shown: the page's language's, with the page's own changes. */
+  #words: Strings = ENGLISH;
+  #ownWords: Partial<Strings> = {};
+  /** The page's language, for dates and times (the browser's when it says none). */
+  #lang: string | undefined;
+  #say: Say = (key, values) => fill(this.#words[key], values);
 
   constructor() {
     super();
@@ -290,18 +357,19 @@ export class AcpChat extends HTMLElement {
 <div class="past" hidden></div>
 <form>
   <div class="models" hidden></div>
-  <textarea rows="1" dir="auto" aria-label="Message" placeholder="Ask… (Enter sends, Shift+Enter for a new line)"></textarea>
+  <textarea rows="1" dir="auto"></textarea>
   <div class="row">
-    <select aria-label="Agent" title="Which agent answers"></select>
+    <select class="agents"></select>
     <span class="settings"></span>
     <span class="buttons">
       <button type="button" class="icon maximize" part="maximize" hidden></button>
-      <button type="button" class="history" title="Earlier chats" hidden>History</button>
-      <button type="button" class="new" title="Start over">New chat</button>
-      <button type="submit" class="send">Send</button>
+      <button type="button" class="history" hidden></button>
+      <button type="button" class="new"></button>
+      <button type="submit" class="send"></button>
     </span>
   </div>
 </form>`;
+    this.#styles = root.appendChild(document.createElement("style"));
     this.#log = root.querySelector(".log")!;
     this.#hint = root.querySelector(".hint")!;
     this.#input = root.querySelector("textarea")!;
@@ -332,12 +400,12 @@ export class AcpChat extends HTMLElement {
     root.querySelector("form")!.addEventListener("submit", (event) => {
       event.preventDefault();
       if (this.#answering) this.stop();
-      else void this.send(this.#input.value);
+      else this.#typed();
     });
     this.#input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        if (!this.#answering) void this.send(this.#input.value);
+        if (!this.#answering) this.#typed();
       }
     });
     // Typing is coming: open the conversation now, so its settings show and the first answer starts sooner.
@@ -359,10 +427,41 @@ export class AcpChat extends HTMLElement {
     });
   }
 
+  /** The words the panel shows: the page's language's (English or French), with these changes. */
+  get strings(): Strings {
+    return this.#words;
+  }
+
+  set strings(changes: Partial<Strings>) {
+    this.#ownWords = { ...changes };
+    this.#drawWords();
+  }
+
+  /** The words in the panel's own markup, in the page's language. */
+  #drawWords(): void {
+    const lang = this.closest<HTMLElement>("[lang]")?.lang ?? document.documentElement.lang ?? "";
+    this.#lang = lang || undefined;
+    this.#words = { ...stringsFor(lang), ...this.#ownWords };
+    const root = this.shadowRoot!;
+    const say = this.#say;
+    this.#input.setAttribute("aria-label", say("message"));
+    this.#input.placeholder = say("placeholder");
+    this.#picker.setAttribute("aria-label", say("agent"));
+    this.#picker.title = say("agentTitle");
+    const history = root.querySelector<HTMLButtonElement>(".history")!;
+    history.textContent = say("history");
+    history.title = say("historyTitle");
+    const fresh = root.querySelector<HTMLButtonElement>(".new")!;
+    fresh.textContent = say("newChat");
+    fresh.title = say("newChatTitle");
+    this.#send.textContent = say(this.#answering ? "stop" : "send");
+    this.#hint.textContent = this.getAttribute("hint") ?? say("hint");
+  }
+
   connectedCallback(): void {
     if (this.#loaded) return;
     this.#loaded = true;
-    this.#hint.textContent = this.getAttribute("hint") ?? "Ask anything.";
+    this.#drawWords();
     // the page said it can give the chat more room: offer it
     if (this.hasAttribute("maximizable")) {
       const button = this.shadowRoot!.querySelector<HTMLButtonElement>(".maximize")!;
@@ -392,7 +491,7 @@ export class AcpChat extends HTMLElement {
     const button = this.shadowRoot!.querySelector<HTMLButtonElement>(".maximize")!;
     const on = this.maximized;
     button.innerHTML = on ? RESTORE_ICON : MAXIMIZE_ICON;
-    button.title = on ? "Back to the usual size" : "Make the chat bigger";
+    button.title = this.#say(on ? "restore" : "maximize");
     button.setAttribute("aria-label", button.title);
     button.setAttribute("aria-pressed", String(on));
   }
@@ -434,24 +533,26 @@ export class AcpChat extends HTMLElement {
     this.#busy(false);
   }
 
-  /** Sends a message and shows the answer as it comes. */
-  async send(text: string): Promise<void> {
+  /**
+   * Sends a message and shows the answer as it comes; `label` is shown in its place (a ready-made
+   * question's name), `images` go with it for the agent to read.
+   */
+  async send(text: string, options: SendOptions = {}): Promise<void> {
     text = text.trim();
     if (!text || this.#answering) return;
-    this.#input.value = "";
+    const images = options.images ?? [];
+    if (!options.label) this.#input.value = "";
     this.#hint.hidden = true;
-    const mine = this.#add("div", "user");
-    mine.dir = "auto";
-    mine.textContent = text;
-    this.#keepScrolled(() => this.#log.append(this.#copyButton(() => text, true)));
+    this.#mine(text, options.label, images.length);
     const bubble = this.#add("div", "agent");
     const thinking = bubble.appendChild(document.createElement("div"));
     thinking.className = "thinking";
-    thinking.textContent = "Thinking";
+    thinking.textContent = this.#say("thinking");
     // Sent: down to it and its "Thinking", wherever the log was (a long paste grew the box below and moved
     // the bottom away), and the answer is followed from there.
     this.#log.scrollTop = this.#log.scrollHeight;
-    const view = new AnswerView(bubble, thinking, this.cite, this.refs);
+    let chat: string | null = null;
+    const view = this.#view(bubble, thinking, true, Date.now(), () => chat);
     const calls = new Map<string, ToolEvent>();
     let context = "";
     try {
@@ -466,13 +567,22 @@ export class AcpChat extends HTMLElement {
     try {
       const session = this.#session ?? (await (this.#opening ??= this.#open()));
       if (!session || answering.signal.aborted) return; // stopped, or a new conversation started meanwhile
-      const post = (id: string) =>
-        fetch(this.#url(`sessions/${id}/messages`), {
+      chat = session;
+      const body = JSON.stringify({
+        text,
+        ...(context ? { context } : {}),
+        ...(options.label ? { label: options.label } : {}),
+        ...(images.length > 0 ? { images: await Promise.all(images.map(encode)) } : {}),
+      });
+      const post = (id: string) => {
+        chat = id;
+        return fetch(this.#url(`sessions/${id}/messages`), {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify(context ? { text, context } : { text }),
+          body,
           signal: answering.signal,
         });
+      };
       let response = await post(session);
       if (response.status === 404) {
         // gone from the server (it restarted, saving nothing): go on in a new conversation, same subject
@@ -513,9 +623,13 @@ export class AcpChat extends HTMLElement {
               this.dispatchEvent(new CustomEvent<ToolEvent>("tool", { detail: call }));
             } else if (event.type === "refused") {
               view.refused(event.title);
+            } else if (event.type === "app") {
+              view.app(event.id, event.data);
             } else if (event.type === "end" && event.stopReason !== "end_turn") {
               this.#note(
-                event.stopReason === "cancelled" ? "Stopped." : `Ended: ${event.stopReason}.`,
+                event.stopReason === "cancelled"
+                  ? this.#say("stopped")
+                  : this.#say("ended", { reason: event.stopReason }),
                 bubble,
               );
             } else if (event.type === "error") {
@@ -525,7 +639,7 @@ export class AcpChat extends HTMLElement {
         }
       }
     } catch (error) {
-      if (answering.signal.aborted) this.#note("Stopped.", bubble);
+      if (answering.signal.aborted) this.#note(this.#say("stopped"), bubble);
       else {
         const line = bubble.appendChild(document.createElement("p"));
         line.className = "error";
@@ -598,7 +712,7 @@ export class AcpChat extends HTMLElement {
     } catch {
       // storage off, or not ours
     }
-    return [{ id: "model", name: "Model", category: "model", current: "…", values: [] }];
+    return [{ id: "model", name: this.#say("model"), category: "model", current: "…", values: [] }];
   }
 
   /** The menus; `waiting`: shown while the conversation opens, not usable yet. */
@@ -610,7 +724,8 @@ export class AcpChat extends HTMLElement {
     for (const option of settings) {
       const label = this.#settings.appendChild(document.createElement("label"));
       label.className = "setting";
-      label.append(LABELS[option.category] ?? option.name);
+      const known = LABELS[option.category];
+      label.append(known ? this.#say(known) : option.name);
       if (option.category === "model") {
         const button = label.appendChild(this.#modelButton(option));
         if (waiting) button.disabled = true;
@@ -640,8 +755,12 @@ export class AcpChat extends HTMLElement {
       if (session === this.#session) this.#showSettings(settings);
     } catch (error) {
       this.#showSettings(this.#shown);
+      const known = LABELS[option.category];
       this.#note(
-        `Couldn't change ${LABELS[option.category]?.toLowerCase() ?? option.name}: ${(error as Error).message}`,
+        this.#say("couldntChange", {
+          setting: (known ? this.#say(known) : option.name).toLowerCase(),
+          error: (error as Error).message,
+        }),
       );
     }
   }
@@ -656,7 +775,7 @@ export class AcpChat extends HTMLElement {
     button.className = "model";
     const current = option.values.find((value) => value.value === option.current);
     button.textContent = current?.name ?? option.current;
-    button.title = `${option.current} (choose another)`;
+    button.title = this.#say("chooseAnother", { value: option.current });
     button.disabled = this.#answering !== null;
     button.setAttribute("aria-haspopup", "listbox");
     button.addEventListener("click", () => {
@@ -669,12 +788,16 @@ export class AcpChat extends HTMLElement {
   #openModels(option: SessionOption, button: HTMLButtonElement): void {
     const box = this.#models;
     const anyFree = option.values.some((value) => value.free);
-    box.innerHTML = `<input type="search" placeholder="Search ${option.values.length} models" aria-label="Search models">
-<label class="free"${anyFree ? "" : " hidden"}><input type="checkbox"> Free only</label>
-<ul role="listbox" aria-label="Models"></ul>`;
+    box.innerHTML = `<input type="search">
+<label class="free"${anyFree ? "" : " hidden"}><input type="checkbox"> </label>
+<ul role="listbox"></ul>`;
     const search = box.querySelector<HTMLInputElement>("input[type=search]")!;
     const freeOnly = box.querySelector<HTMLInputElement>("input[type=checkbox]")!;
     const list = box.querySelector("ul")!;
+    search.placeholder = this.#say("searchModels", { count: option.values.length });
+    search.setAttribute("aria-label", this.#say("searchModelsLabel"));
+    freeOnly.after(this.#say("freeOnly"));
+    list.setAttribute("aria-label", this.#say("models"));
     try {
       freeOnly.checked = anyFree && localStorage.getItem(FREE_KEY) === "1";
     } catch {
@@ -700,7 +823,11 @@ export class AcpChat extends HTMLElement {
           const name = item.appendChild(document.createElement("span"));
           name.className = "name";
           name.textContent = value.name;
-          if (value.free) item.appendChild(document.createElement("span")).className = "tag";
+          if (value.free) {
+            const tag = item.appendChild(document.createElement("span"));
+            tag.className = "tag";
+            tag.textContent = this.#say("free");
+          }
           const id = item.appendChild(document.createElement("span"));
           id.className = "id";
           id.textContent = value.value === value.name ? "" : value.value;
@@ -711,7 +838,7 @@ export class AcpChat extends HTMLElement {
       if (shown.length === 0) {
         const empty = list.appendChild(document.createElement("li"));
         empty.className = "empty";
-        empty.textContent = "No model matches.";
+        empty.textContent = this.#say("noModel");
       }
       list.querySelector(".active")?.scrollIntoView({ block: "nearest" });
     };
@@ -856,12 +983,12 @@ export class AcpChat extends HTMLElement {
         };
         if (generation !== this.#generation) return null;
         this.#showSettings(opened.settings);
-        if (!opened.resumed) this.#note("Picked up with the chat so far: the agent didn't remember it.");
+        if (!opened.resumed) this.#note(this.#say("pickedUp"));
         return id;
       } catch (error) {
         if (generation === this.#generation) {
           this.#settings.replaceChildren();
-          this.#note(`Can't go on with this chat: ${(error as Error).message}`);
+          this.#note(this.#say("cantGoOn", { error: (error as Error).message }));
         }
         return null;
       }
@@ -891,12 +1018,12 @@ export class AcpChat extends HTMLElement {
       } catch {
         // storage off or full
       }
-      this.#note(`Now talking to ${label}, with the chat so far.`);
+      this.#note(this.#say("nowTalkingWith", { agent: label }));
     } catch (error) {
       if (session !== this.#session) return;
       this.#picker.value = this.#agent;
       this.#showSettings(this.#shown);
-      this.#note(`Couldn't switch to ${label}: ${(error as Error).message}`);
+      this.#note(this.#say("couldntSwitch", { agent: label, error: (error as Error).message }));
     } finally {
       this.#picker.disabled = this.#answering !== null;
     }
@@ -911,7 +1038,7 @@ export class AcpChat extends HTMLElement {
     const bubble = this.#add("div", "agent");
     const thinking = bubble.appendChild(document.createElement("div"));
     thinking.className = "thinking";
-    thinking.textContent = "Still answering";
+    thinking.textContent = this.#say("stillAnswering");
     const waiting = new AbortController();
     this.#answering = waiting;
     this.#busy(true);
@@ -934,7 +1061,7 @@ export class AcpChat extends HTMLElement {
     } finally {
       if (waiting.signal.aborted && generation === this.#generation) {
         thinking.remove();
-        this.#note("Stopped.", bubble);
+        this.#note(this.#say("stopped"), bubble);
       }
       if (this.#answering === waiting) {
         this.#answering = null;
@@ -951,9 +1078,9 @@ export class AcpChat extends HTMLElement {
   async showHistory(): Promise<void> {
     let chats: ChatSummary[];
     try {
-      chats = ((await this.#call("GET", "chats")) as { chats: ChatSummary[] }).chats;
+      chats = ((await this.#call("GET", this.#historyPath())) as { chats: ChatSummary[] }).chats;
     } catch (error) {
-      this.#note(`No history: ${(error as Error).message}`);
+      this.#note(this.#say("noHistory", { error: (error as Error).message }));
       return;
     }
     this.#drawHistory(chats);
@@ -971,7 +1098,7 @@ export class AcpChat extends HTMLElement {
     if (this.#past.hidden) return;
     const focused = (this.shadowRoot!.activeElement as HTMLElement | null)?.closest("li")?.dataset.id;
     try {
-      const { chats } = (await this.#call("GET", "chats")) as { chats: ChatSummary[] };
+      const { chats } = (await this.#call("GET", this.#historyPath())) as { chats: ChatSummary[] };
       if (this.#past.hidden) return;
       this.#drawHistory(chats);
       if (focused) this.#past.querySelector<HTMLElement>(`li[data-id="${focused}"] .open`)?.focus();
@@ -980,18 +1107,28 @@ export class AcpChat extends HTMLElement {
     }
   }
 
+  /** The History's chats: all of them, or with `history="about"`, those about what this chat is about. */
+  #historyPath(): string {
+    return this.getAttribute("history") === "about" && this.#about
+      ? `chats?about=${encodeURIComponent(this.#about.key)}`
+      : "chats";
+  }
+
   #drawHistory(chats: ChatSummary[]): void {
     const past = this.#past;
     clearTimeout(this.#historyTimer);
     past.replaceChildren();
     const head = past.appendChild(document.createElement("div"));
     head.className = "past-head";
-    const back = head.appendChild(iconButton(BACK_ICON, "Back to the chat"));
+    const back = head.appendChild(iconButton(BACK_ICON, this.#say("back")));
     back.addEventListener("click", () => this.#hideHistory());
-    head.append(Object.assign(document.createElement("strong"), { textContent: "Earlier chats" }));
+    head.append(Object.assign(document.createElement("strong"), { textContent: this.#say("earlierChats") }));
     if (chats.length === 0) {
       past.append(
-        Object.assign(document.createElement("p"), { className: "hint", textContent: "No saved chats yet." }),
+        Object.assign(document.createElement("p"), {
+          className: "hint",
+          textContent: this.#say("noSavedChats"),
+        }),
       );
       return;
     }
@@ -1005,8 +1142,8 @@ export class AcpChat extends HTMLElement {
       if (movable) ul.className = "pinned";
       list.forEach((chat, index) => ul.append(this.#historyRow(chat, movable, index, list)));
     };
-    group("Pinned", pinned, true);
-    group("Recent", recent, false);
+    group(this.#say("pinned"), pinned, true);
+    group(this.#say("recent"), recent, false);
     // the spinners follow the chats still answering
     if (chats.some((chat) => chat.answering)) {
       this.#historyTimer = setTimeout(() => {
@@ -1027,7 +1164,10 @@ export class AcpChat extends HTMLElement {
     top.className = "top";
     if (summary.answering) {
       top.append(
-        Object.assign(document.createElement("span"), { className: "spinner", title: "Still answering" }),
+        Object.assign(document.createElement("span"), {
+          className: "spinner",
+          title: this.#say("stillAnswering"),
+        }),
       );
     }
     top.append(
@@ -1038,8 +1178,8 @@ export class AcpChat extends HTMLElement {
     );
     const meta = [
       summary.about?.label,
-      label?.textContent?.replace(/ \(not installed\)$/, "") ?? summary.agent,
-      when(summary.updated),
+      label?.dataset.label ?? summary.agent,
+      when(summary.updated, this.#say, this.#lang),
     ]
       .filter(Boolean)
       .join(" · ");
@@ -1049,7 +1189,7 @@ export class AcpChat extends HTMLElement {
       () => void this.openChat(summary.id).catch((error: Error) => this.#note(error.message)),
     );
 
-    const more = item.appendChild(iconButton(MORE_ICON, "More: rename, pin, delete"));
+    const more = item.appendChild(iconButton(MORE_ICON, this.#say("more")));
     more.classList.add("more");
     more.setAttribute("aria-haspopup", "menu");
     more.addEventListener("click", (event) => {
@@ -1119,7 +1259,7 @@ export class AcpChat extends HTMLElement {
         const field = document.createElement("input");
         field.className = "rename";
         field.value = summary.title;
-        field.setAttribute("aria-label", "Name of this chat (empty: its first question)");
+        field.setAttribute("aria-label", this.#say("renameLabel"));
         title.replaceWith(field);
         field.focus();
         field.select();
@@ -1162,8 +1302,8 @@ export class AcpChat extends HTMLElement {
         if (item.dataset.sure !== "1") {
           item.dataset.sure = "1";
           const armed = item.querySelector<HTMLElement>(".menu .danger");
-          if (armed) armed.textContent = "Delete for good?";
-          else this.#note("Press D again to delete this chat for good.", this.#past);
+          if (armed) armed.textContent = this.#say("deleteSure");
+          else this.#note(this.#say("deleteAgain"), this.#past);
           setTimeout(() => delete item.dataset.sure, 4000);
           return;
         }
@@ -1203,13 +1343,14 @@ export class AcpChat extends HTMLElement {
       });
       return button;
     };
-    entry("Rename", "R", () => actions.rename());
-    entry(summary.pinned === undefined ? "Pin to top" : "Unpin", "P", () => void actions.pin());
-    if (movable && index > 0) entry("Move up", "", () => actions.move(-1));
-    if (movable && index < list.length - 1) entry("Move down", "", () => actions.move(1));
+    const say = this.#say;
+    entry(say("rename"), "R", () => actions.rename());
+    entry(say(summary.pinned === undefined ? "pin" : "unpin"), "P", () => void actions.pin());
+    if (movable && index > 0) entry(say("moveUp"), "", () => actions.move(-1));
+    if (movable && index < list.length - 1) entry(say("moveDown"), "", () => actions.move(1));
     menu.append(document.createElement("hr"));
-    const remove = entry("Delete", "D", () => actions.remove(), true);
-    if (item.dataset.sure === "1") remove.firstChild!.textContent = "Delete for good?";
+    const remove = entry(say("delete"), "D", () => actions.remove(), true);
+    if (item.dataset.sure === "1") remove.firstChild!.textContent = say("deleteSure");
     menu.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
@@ -1241,14 +1382,12 @@ export class AcpChat extends HTMLElement {
   /** A saved message, shown as it was. */
   #showStored(message: StoredChat["messages"][number]): void {
     if (message.role === "user") {
-      const mine = this.#add("div", "user");
-      mine.dir = "auto";
-      mine.textContent = message.text;
-      this.#log.append(this.#copyButton(() => message.text, true));
+      this.#mine(message.text, message.label, message.images ?? 0);
       return;
     }
     const bubble = this.#add("div", "agent");
-    const view = new AnswerView(bubble, null, this.cite, this.refs);
+    const chat = this.#session;
+    const view = this.#view(bubble, null, false, message.at, () => chat);
     // in order; chats saved before had the tools, then the text
     const parts: AnswerPart[] = message.parts ?? [
       ...message.tools.map((tool) => ({ tool })),
@@ -1256,6 +1395,7 @@ export class AcpChat extends HTMLElement {
     ];
     parts.forEach((part, index) => {
       if ("text" in part) view.text(part.text, `part-${index}`);
+      else if ("app" in part) view.app(part.id, part.app);
       else if (part.tool.status === "refused") view.refused(part.tool.title);
       else view.tool(String(index), part.tool);
     });
@@ -1265,7 +1405,12 @@ export class AcpChat extends HTMLElement {
     );
     if (message.text) bubble.append(this.#copyButton(() => message.text));
     if (message.stopped)
-      this.#note(message.stopped === "cancelled" ? "Stopped." : `Ended: ${message.stopped}`, bubble);
+      this.#note(
+        message.stopped === "cancelled"
+          ? this.#say("stopped")
+          : this.#say("ended", { reason: message.stopped }),
+        bubble,
+      );
   }
 
   async #loadAgents(): Promise<void> {
@@ -1280,7 +1425,10 @@ export class AcpChat extends HTMLElement {
       for (const agent of agents) {
         const option = this.#picker.appendChild(document.createElement("option"));
         option.value = agent.id;
-        option.textContent = agent.available ? agent.label : `${agent.label} (not installed)`;
+        option.dataset.label = agent.label;
+        option.textContent = agent.available
+          ? agent.label
+          : this.#say("notInstalled", { agent: agent.label });
         option.disabled = !agent.available;
       }
       // History, when the server saves chats
@@ -1293,15 +1441,72 @@ export class AcpChat extends HTMLElement {
       );
       const usable = agents.filter((agent) => agent.available);
       this.#picker.value = usable.some((agent) => agent.id === saved) ? saved! : (usable[0]?.id ?? "");
-      if (usable.length === 0) this.#hint.textContent = "No agent is installed.";
+      if (usable.length === 0) this.#hint.textContent = this.#say("noAgent");
     } catch (error) {
-      this.#hint.textContent = `The chat isn't available: ${(error as Error).message}`;
+      this.#hint.textContent = this.#say("unavailable", { error: (error as Error).message });
       this.#send.disabled = true;
     }
   }
 
+  /**
+   * What was typed, sent: the page gets a "send" event first (`detail`: {text}), and may take the message
+   * over (preventDefault: to send it with images of its own, say). The box is emptied either way.
+   */
+  #typed(): void {
+    const text = this.#input.value.trim();
+    const event = new CustomEvent("send", { detail: { text }, cancelable: true });
+    if (!this.dispatchEvent(event)) {
+      this.#input.value = "";
+      return;
+    }
+    void this.send(text);
+  }
+
+  /** A message of the user's: its label if it has one (the text then in its tooltip), the images sent. */
+  #mine(text: string, label: string | undefined, images: number): void {
+    const mine = this.#add("div", "user");
+    mine.dir = "auto";
+    mine.textContent = label || text;
+    if (label) mine.title = text;
+    if (images > 0) {
+      const note = mine.appendChild(document.createElement("span"));
+      note.className = "images";
+      note.textContent = ` · ${this.#say("images", { count: images })}`;
+    }
+    this.#keepScrolled(() => this.#log.append(this.#copyButton(() => text, true)));
+  }
+
+  /** An answer's layout, with the page's hooks; `chat`: the chat it's in, for saving changes to cards. */
+  #view(
+    bubble: HTMLElement,
+    before: Element | null,
+    live: boolean,
+    at: number,
+    chat: () => string | null,
+  ): AnswerView {
+    return new AnswerView(bubble, before, {
+      cite: this.cite,
+      refs: this.refs,
+      say: this.#say,
+      describe: this.describeTool,
+      app: (data, id) =>
+        this.renderApp?.(data, {
+          live,
+          at,
+          update: async (changed, said) => {
+            const where = chat();
+            if (!where) throw new Error("no chat");
+            await this.#call("PATCH", `chats/${where}/apps/${id}`, {
+              data: changed,
+              ...(said !== undefined ? { text: said } : {}),
+            });
+          },
+        }) ?? null,
+    });
+  }
+
   #busy(busy: boolean): void {
-    this.#send.textContent = busy ? "Stop" : "Send";
+    this.#send.textContent = this.#say(busy ? "stop" : "send");
     this.#send.classList.toggle("stop", busy);
     this.#picker.disabled = busy;
     for (const control of this.#settings.querySelectorAll<HTMLSelectElement | HTMLButtonElement>(
@@ -1310,6 +1515,7 @@ export class AcpChat extends HTMLElement {
       control.disabled = busy;
     }
     if (busy) this.#closeModels();
+    this.dispatchEvent(new CustomEvent("answering", { detail: busy }));
   }
 
   /** "Copy", for a message: its text as written (an answer's Markdown as the agent wrote it). */
@@ -1317,7 +1523,7 @@ export class AcpChat extends HTMLElement {
     const button = document.createElement("button");
     button.type = "button";
     button.className = mine ? "copy mine" : "copy";
-    const label = mine ? "Copy your message" : "Copy this answer";
+    const label = this.#say(mine ? "copyMine" : "copyAnswer");
     const show = (icon: string, title: string) => {
       button.innerHTML = icon;
       button.title = title;
@@ -1340,7 +1546,7 @@ export class AcpChat extends HTMLElement {
         copied = document.execCommand("copy");
         field.remove();
       }
-      show(copied ? CHECK_ICON : FAILED_ICON, copied ? "Copied" : "Couldn't copy");
+      show(copied ? CHECK_ICON : FAILED_ICON, this.#say(copied ? "copied" : "couldntCopy"));
       button.classList.add("done");
       button.classList.toggle("failed", !copied);
       setTimeout(() => {
@@ -1430,15 +1636,25 @@ function iconButton(icon: string, label: string): HTMLButtonElement {
 }
 const FAILED_ICON = ICON('<path d="M18 6 6 18M6 6l12 12"/>');
 
+/** An image for a message: its type and its bytes in base64. */
+async function encode(image: Blob): Promise<{ mimeType: string; data: string }> {
+  const bytes = new Uint8Array(await image.arrayBuffer());
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return { mimeType: image.type || "image/jpeg", data: btoa(binary) };
+}
+
 /** When a chat was last used: "16:20" today, "yesterday 16:20", else "29 Nov". */
-function when(time: number): string {
+function when(time: number, say: Say, lang?: string): string {
   const date = new Date(time);
-  const clock = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const clock = date.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
   const today = new Date();
   const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
   if (date.toDateString() === today.toDateString()) return clock;
-  if (date.toDateString() === yesterday.toDateString()) return `yesterday ${clock}`;
-  return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  if (date.toDateString() === yesterday.toDateString()) return say("yesterday", { time: clock });
+  return date.toLocaleDateString(lang, { day: "numeric", month: "short" });
 }
 
 /**
@@ -1447,24 +1663,52 @@ function when(time: number): string {
  * followed by a tool call is a step, shown small, as on its way to the answer. (The server saves answers
  * by the same rule: store.ts, AnswerRecord.)
  */
+/** What an answer's layout takes from the page. */
+type ViewHooks = {
+  cite: Cite | null;
+  refs: Refs | null;
+  say: Say;
+  describe: DescribeTool | null;
+  /** Draws what the app showed; null: nothing to draw. */
+  app: (data: unknown, id: string) => Node | null;
+};
+
 class AnswerView {
   #bubble: HTMLElement;
   /** New blocks go before it (the "Thinking" line), or at the end. */
   #before: Element | null;
   #cite: Cite | null;
   #refs: Refs | null;
+  #hooks: ViewHooks;
   #blocks: (
     | { kind: "text"; element: HTMLElement; raw: string; step: boolean }
     | { kind: "tools"; element: HTMLUListElement }
+    | { kind: "app"; element: HTMLElement }
   )[] = [];
   #message: string | undefined;
   #lines = new Map<string, ToolLine>();
 
-  constructor(bubble: HTMLElement, before: Element | null, cite: Cite | null, refs: Refs | null) {
+  constructor(bubble: HTMLElement, before: Element | null, hooks: ViewHooks) {
     this.#bubble = bubble;
     this.#before = before;
-    this.#cite = cite;
-    this.#refs = refs;
+    this.#cite = hooks.cite;
+    this.#refs = hooks.refs;
+    this.#hooks = hooks;
+  }
+
+  /** Something the app showed (a card), drawn by the page where it came. */
+  app(id: string, data: unknown): void {
+    let drawn: Node | null = null;
+    try {
+      drawn = this.#hooks.app(data, id);
+    } catch (error) {
+      console.error("acp-chat: renderApp", error);
+    }
+    if (!drawn) return;
+    const element = this.#add("div");
+    element.className = "app";
+    element.append(drawn);
+    this.#blocks.push({ kind: "app", element });
   }
 
   text(text: string, messageId?: string): void {
@@ -1485,7 +1729,7 @@ class AnswerView {
   tool(id: string, event: Partial<StoredTool> & { title?: string; status?: string }): void {
     let line = this.#lines.get(id);
     if (!line) {
-      line = new ToolLine(this.#tools().appendChild(document.createElement("li")));
+      line = new ToolLine(this.#tools().appendChild(document.createElement("li")), this.#hooks);
       this.#lines.set(id, line);
     }
     line.update({
@@ -1501,14 +1745,14 @@ class AnswerView {
   refused(title: string): void {
     const item = this.#tools().appendChild(document.createElement("li"));
     item.className = "refused";
-    item.textContent = `✗ refused: ${toolName(title)}`;
+    item.textContent = this.#hooks.say("refused", { tool: toolName(title) });
   }
 
   /** Marks each right-to-left passage the check has a verdict on. Built with text only. */
   verify(check: Check, sources: string[]): void {
     for (const block of this.#blocks) {
       if (block.kind !== "text") continue;
-      for (const passage of block.element.querySelectorAll<HTMLElement>(".rtl")) {
+      for (const passage of block.element.querySelectorAll<HTMLElement>(".ar")) {
         const verdict = check(passage.textContent ?? "", sources);
         if (!verdict) continue;
         const safe = verdict.href && /^(#|https?:\/\/)/.test(verdict.href) ? verdict.href : null;
@@ -1569,7 +1813,12 @@ class ToolLine {
   #input: Record<string, unknown> | undefined;
   #output: string | undefined;
 
-  constructor(item: HTMLLIElement) {
+  #item: HTMLLIElement;
+  #hooks: ViewHooks;
+
+  constructor(item: HTMLLIElement, hooks: ViewHooks) {
+    this.#item = item;
+    this.#hooks = hooks;
     const details = item.appendChild(document.createElement("details"));
     this.#summary = details.appendChild(document.createElement("summary"));
     this.#call = details.appendChild(document.createElement("div"));
@@ -1578,13 +1827,27 @@ class ToolLine {
 
   update(event: Extract<WireEvent, { type: "tool" }>): void {
     // an update may carry only part of it: keep what came before
-    this.#title = event.title || this.#title || "a tool";
+    this.#title = event.title || this.#title || this.#hooks.say("aTool");
     this.#status = event.status || this.#status;
     this.#input = event.input ?? this.#input;
     this.#output = event.output ?? this.#output;
 
-    const argument = this.#input ? argumentsLine(this.#input) : "";
-    this.#summary.replaceChildren(`${STATUS[this.#status] ?? "·"} ${toolName(this.#title)}`);
+    // the page's own words for it, if it has some ("" hides the line: a card says it already)
+    let described: string | null | undefined;
+    try {
+      described = this.#hooks.describe?.({
+        id: event.id,
+        title: this.#title,
+        status: this.#status,
+        input: this.#input,
+        output: this.#output,
+      });
+    } catch (error) {
+      console.error("acp-chat: describeTool", error);
+    }
+    this.#item.hidden = described === "";
+    const argument = this.#input && !described ? argumentsLine(this.#input) : "";
+    this.#summary.replaceChildren(`${STATUS[this.#status] ?? "·"} ${described || toolName(this.#title)}`);
     if (argument) {
       const arg = this.#summary.appendChild(document.createElement("span"));
       arg.className = "arg";
@@ -1592,18 +1855,20 @@ class ToolLine {
     }
     const asked = this.#input ? JSON.stringify(this.#input, null, 2) : "";
     const answer =
-      this.#output ?? (this.#status === "completed" || this.#status === "failed" ? "" : "(not yet)");
+      this.#output ??
+      (this.#status === "completed" || this.#status === "failed" ? "" : this.#hooks.say("notYet"));
     const parts: HTMLElement[] = [];
     const part = (label: string, text: string) => {
       parts.push(Object.assign(document.createElement("b"), { textContent: label }));
       parts.push(Object.assign(document.createElement("pre"), { textContent: text }));
     };
-    if (asked) part("Asked", asked);
+    const say = this.#hooks.say;
+    if (asked) part(say("asked"), asked);
     if (answer) {
       part(
-        "Answer",
+        say("answer"),
         answer.length > SHOWN
-          ? `${answer.slice(0, SHOWN)}\n… (${answer.length - SHOWN} more characters)`
+          ? `${answer.slice(0, SHOWN)}\n${say("moreCharacters", { count: answer.length - SHOWN })}`
           : answer,
       );
     }
@@ -1674,30 +1939,42 @@ export function markdown(text: string, cite: Cite | null, refs: Refs | null = nu
       ) {
         const row = (line: string, tag: string) =>
           `<tr>${cells(line)
-            .map((cell) => `<${tag} dir="auto">${inline(cell, links, numbers)}</${tag}>`)
+            .map((cell) => {
+              const dir = directionOf(cell);
+              return `<${tag} dir="${dir}">${inline(cell, links, numbers, dir === "rtl")}</${tag}>`;
+            })
             .join("")}</tr>`;
         const [head, , ...body] = lines;
         html += `<div class="table"><table><thead>${row(head!, "th")}</thead><tbody>${body
           .map((line) => row(line, "td"))
           .join("")}</tbody></table></div>`;
-      } else if (lines.every((line) => bullet.test(line))) {
-        html += `<ul>${lines.map((line) => `<li dir="auto">${inline(line.replace(bullet, ""), links, numbers)}</li>`).join("")}</ul>`;
-      } else if (lines.every((line) => numbered.test(line))) {
-        html += `<ol>${lines.map((line) => `<li dir="auto">${inline(line.replace(numbered, ""), links, numbers)}</li>`).join("")}</ol>`;
+      } else if (lines.every((line) => bullet.test(line)) || lines.every((line) => numbered.test(line))) {
+        // the list runs the way its first item does (its markers on that side); each item its own way
+        const marker = lines.every((line) => bullet.test(line)) ? bullet : numbered;
+        const items = lines.map((line) => line.replace(marker, ""));
+        const tag = marker === bullet ? "ul" : "ol";
+        html += `<${tag} dir="${directionOf(items[0]!)}">${items
+          .map((item) => {
+            const dir = directionOf(item);
+            return `<li dir="${dir}">${inline(item, links, numbers, dir === "rtl")}</li>`;
+          })
+          .join("")}</${tag}>`;
       } else {
         // a quoted line is a block of its own: no line break needed around it
+        const dir = directionOf(lines.join(" "));
+        const rtl = dir === "rtl";
         const parts = lines.map((line) => {
           const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
           if (heading)
-            return { block: false, html: `<strong>${inline(heading[1]!, links, numbers)}</strong>` };
+            return { block: false, html: `<strong>${inline(heading[1]!, links, numbers, rtl)}</strong>` };
           if (quoted(line))
             return {
               block: true,
-              html: `<span class="quote" dir="rtl">${inline(line, links, numbers)}</span>`,
+              html: `<span class="quote" dir="rtl">${inline(line, links, numbers, true)}</span>`,
             };
-          return { block: false, html: inline(line, links, numbers) };
+          return { block: false, html: inline(line, links, numbers, rtl) };
         });
-        html += `<p dir="auto">${parts
+        html += `<p dir="${dir}">${parts
           .map(
             (part, index) => (index > 0 && !part.block && !parts[index - 1]!.block ? "<br>" : "") + part.html,
           )
@@ -1780,10 +2057,36 @@ function anchor(href: string, label: string, attributes = ""): string | null {
 const RTL = String.raw`\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF`;
 const RTL_RUN = new RegExp(`[${RTL}](?:[${RTL}\\s\\u200C\\u200D]*[${RTL}])?`, "g");
 
+/**
+ * Which way a paragraph runs: the way of its first letter, as dir="auto" would decide, but decided here, on
+ * the text as written. (dir="auto" skips text in elements with a dir of their own, and the right-to-left runs
+ * are such elements: an Arabic paragraph would come out left to right.)
+ */
+export function directionOf(text: string): "rtl" | "ltr" {
+  const first = new RegExp(`[A-Za-z\\u00C0-\\u024F\\u0370-\\u052F]|[${RTL}]`).exec(
+    // a link's address isn't its text
+    text.replace(/\]\([^)]*\)/g, "]").replace(/https?:\/\/\S+/g, ""),
+  );
+  return first && !/[A-Za-z\u00C0-\u024F\u0370-\u052F]/.test(first[0]) ? "rtl" : "ltr";
+}
+
+/** Vocalized (as scripture is quoted; prose isn't): shown in the page's right-to-left font. */
+function vocalized(run: string): boolean {
+  const marks = run.match(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0591-\u05C7]/g)?.length ?? 0;
+  const letters = run.replace(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0591-\u05C7\s]/g, "").length;
+  return letters > 0 && marks / letters >= 0.3;
+}
+
+/**
+ * A line as HTML. Right-to-left runs are marked (class "ar", which the page's check looks at; "rtl" too when
+ * vocalized, for its font). In a left-to-right paragraph they're isolated (dir="rtl"), so an Arabic phrase in
+ * English keeps its order; in a right-to-left one they flow with the rest.
+ */
 function inline(
   line: string,
   { cite, refs }: { cite: Cite | null; refs: Refs | null },
   numbers: Map<string, number>,
+  rtl = false,
 ): string {
   // Code spans are set aside first, so nothing inside them is touched.
   const codes: string[] = [];
@@ -1845,7 +2148,13 @@ function inline(
   return html
     .split(/(<[^>]*>)/)
     .map((piece, index) =>
-      index % 2 === 1 ? piece : piece.replace(RTL_RUN, (run) => `<span class="rtl" dir="rtl">${run}</span>`),
+      index % 2 === 1
+        ? piece
+        : piece.replace(
+            RTL_RUN,
+            (run) =>
+              `<span class="${vocalized(run) ? "ar rtl" : "ar"}"${rtl ? "" : ' dir="rtl"'}>${run}</span>`,
+          ),
     )
     .join("");
 }

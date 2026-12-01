@@ -11,6 +11,9 @@
 //             but refused, which its free models need), no project config and none of the user's Claude Code
 //             files; instructions go before the first message.
 //
+// An app whose setup allows the web (`web: true`) gets each agent's own web tools back: Claude's WebSearch
+// and WebFetch, Codex's live search, opencode's websearch and webfetch.
+//
 // The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first.
 
 import { execFile } from "node:child_process";
@@ -65,7 +68,7 @@ export function claude(options: AgentOptions = {}): AgentSpec {
       sessionMeta: {
         claudeCode: {
           options: {
-            tools: [],
+            tools: setup.web ? ["WebSearch", "WebFetch"] : [],
             strictMcpConfig: true,
             settingSources: [],
             systemPrompt: setup.instructions,
@@ -91,7 +94,7 @@ export function codex(options: AgentOptions = {}): AgentSpec {
         CODEX_CONFIG: JSON.stringify({
           features: Object.fromEntries(CODEX_OFF.map((feature) => [feature, false])),
           sandbox_mode: "read-only",
-          web_search: "disabled",
+          web_search: setup.web ? "live" : "disabled",
           include_apply_patch_tool: false,
           developer_instructions: setup.instructions,
           ...(options.model ? { model: options.model } : {}),
@@ -124,6 +127,12 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
         { action: "*", resource: "*", effect: "deny" },
         { action: "read", resource: "**", effect: "deny" },
         { action: "shell", resource: "**", effect: "deny" },
+        ...(setup.web
+          ? [
+              { action: "websearch", resource: "*", effect: "allow" },
+              { action: "webfetch", resource: "*", effect: "allow" },
+            ]
+          : []),
         ...setup.toolServers.flatMap((server) =>
           server.tools.map((tool) => ({ action: `${server.name}_${tool}`, resource: "*", effect: "allow" })),
         ),
@@ -132,6 +141,8 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
         env: {
           OPENCODE_CONFIG_CONTENT: JSON.stringify({
             permissions,
+            // the one search provider that works without a key of its own (medstation found it)
+            ...(setup.web ? { websearch: { provider: "tinyfish" } } : {}),
             ...(options.model ? { model: options.model } : {}),
           }),
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",
@@ -146,7 +157,7 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
 
 /**
  * opencode's catalogue, from its server (`opencode api GET /api/model`, as medstation reads it): a model is
- * free when its usual price is nothing, in and out.
+ * free when its usual price is nothing, in and out; it reads images when its inputs include them.
  */
 function opencodeModels(command: string): Promise<Record<string, ModelFacts>> {
   return new Promise((resolve, reject) => {
@@ -161,9 +172,12 @@ function opencodeModels(command: string): Promise<Record<string, ModelFacts>> {
           const facts: Record<string, ModelFacts> = {};
           for (const model of models) {
             const cost = model.cost?.[0];
-            if (model.providerID && model.id && cost) {
-              facts[`${model.providerID}/${model.id}`] = { free: !cost.input && !cost.output };
-            }
+            if (!model.providerID || !model.id) continue;
+            const input = model.capabilities?.input;
+            facts[`${model.providerID}/${model.id}`] = {
+              ...(cost ? { free: !cost.input && !cost.output } : {}),
+              ...(Array.isArray(input) ? { images: input.includes("image") } : {}),
+            };
           }
           resolve(facts);
         } catch (failure) {
@@ -174,7 +188,12 @@ function opencodeModels(command: string): Promise<Record<string, ModelFacts>> {
   });
 }
 
-type OpencodeModel = { id?: string; providerID?: string; cost?: { input?: number; output?: number }[] };
+type OpencodeModel = {
+  id?: string;
+  providerID?: string;
+  cost?: { input?: number; output?: number }[];
+  capabilities?: { input?: string[] };
+};
 
 /** The agents this library knows, by id. */
 export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };

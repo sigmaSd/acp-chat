@@ -4,6 +4,9 @@
 // the agent, its own session id (to resume it), what the conversation was about, the settings used.
 //
 // They hold what the user asked and what the tools answered, so the files are readable by the user only.
+//
+// An app that keeps its chats elsewhere (each with the record it's about, say) gives chatServer its own
+// `Store` instead of a folder.
 
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,10 +22,25 @@ export type StoredTool = {
  * An answer in the order it came: text, tool calls, more text. A text followed by a tool call is a step
  * (the agent saying what it's about to look up), not the answer.
  */
-export type AnswerPart = { text: string; step?: boolean } | { tool: StoredTool };
+export type AnswerPart =
+  | { text: string; step?: boolean }
+  | { tool: StoredTool }
+  /**
+   * Something the app showed in the answer (chatServer's `show`: a proposal its tool made, as a card): its
+   * data, drawn by the page; `said` says it in words, for an agent picking the chat up afresh.
+   */
+  | { app: unknown; id: string; said?: string };
 
 export type StoredMessage =
-  | { role: "user"; text: string; at: number }
+  | {
+      role: "user";
+      text: string;
+      /** Shown instead of the text (a ready-made question's name); the agent got the text. */
+      label?: string;
+      /** How many images went with it (they're not kept). */
+      images?: number;
+      at: number;
+    }
   | {
       role: "agent";
       /** The answer itself: its text, without the steps. */
@@ -75,9 +93,49 @@ export type ChatSummary = {
   messages: number;
 };
 
+/** Where chats are kept: a folder (ChatStore), or the app's own place for them. */
+export interface Store {
+  /** Writes the chat, whole. Throwing is reported in the server's log; the chat goes on. */
+  save(chat: StoredChat): void;
+  /** One chat by its id, or null. */
+  get(id: string): StoredChat | null;
+  /** The saved chats: the pinned ones first, in their order, then the latest first; only those about `about` when given. */
+  list(about?: string): ChatSummary[];
+  delete(id: string): void;
+}
+
 const ID = /^[0-9a-f-]{36}$/;
 
-export class ChatStore {
+/** A chat in a list: its title, its first question (or its name). */
+export function summary(chat: StoredChat): ChatSummary {
+  const first = chat.messages.find((message) => message.role === "user");
+  const asked = first ? (first.label ?? first.text) : "";
+  return {
+    id: chat.id,
+    agent: chat.agent,
+    ...(chat.about ? { about: chat.about } : {}),
+    title: chat.name || (asked ? asked.replace(/\s+/g, " ").slice(0, 120) : "(nothing asked)"),
+    named: Boolean(chat.name),
+    ...(chat.pinned !== undefined ? { pinned: chat.pinned } : {}),
+    created: chat.created,
+    updated: chat.updated,
+    messages: chat.messages.length,
+  };
+}
+
+/** Chats in a list's order: the pinned ones first, in their order, then the latest first. */
+export function inOrder(chats: ChatSummary[]): ChatSummary[] {
+  return chats.sort((a, b) => {
+    if (a.pinned !== undefined || b.pinned !== undefined) {
+      if (a.pinned === undefined) return 1;
+      if (b.pinned === undefined) return -1;
+      return a.pinned - b.pinned;
+    }
+    return b.updated - a.updated;
+  });
+}
+
+export class ChatStore implements Store {
   readonly folder: string;
 
   constructor(folder: string) {
@@ -114,27 +172,9 @@ export class ChatStore {
     for (const name of names) {
       const chat = this.get(name.slice(0, -".json".length));
       if (!chat || (about !== undefined && chat.about?.key !== about)) continue;
-      const first = chat.messages.find((message) => message.role === "user");
-      chats.push({
-        id: chat.id,
-        agent: chat.agent,
-        ...(chat.about ? { about: chat.about } : {}),
-        title: chat.name || (first ? first.text.replace(/\s+/g, " ").slice(0, 120) : "(nothing asked)"),
-        named: Boolean(chat.name),
-        ...(chat.pinned !== undefined ? { pinned: chat.pinned } : {}),
-        created: chat.created,
-        updated: chat.updated,
-        messages: chat.messages.length,
-      });
+      chats.push(summary(chat));
     }
-    return chats.sort((a, b) => {
-      if (a.pinned !== undefined || b.pinned !== undefined) {
-        if (a.pinned === undefined) return 1;
-        if (b.pinned === undefined) return -1;
-        return a.pinned - b.pinned;
-      }
-      return b.updated - a.updated;
-    });
+    return inOrder(chats);
   }
 
   delete(id: string): void {
@@ -182,6 +222,11 @@ export class AnswerRecord {
     this.parts.push({ tool: { title, status: "refused" } });
   }
 
+  /** Something the app showed (a card); the text before it stays the answer's. */
+  app(id: string, data: unknown, said?: string): void {
+    this.parts.push({ app: data, id, ...(said ? { said } : {}) });
+  }
+
   /** The answer's own text: the text parts that aren't steps. */
   get answer(): string {
     return this.parts
@@ -211,12 +256,25 @@ export function replay(chat: StoredChat): string {
   ];
   if (chat.context) lines.push("", "What it was about:", chat.context);
   for (const message of chat.messages) {
-    if (message.role === "user") lines.push("", `User: ${message.text}`);
-    else
-      lines.push(
-        "",
-        `You answered: ${message.text || "(nothing)"}${message.stopped ? ` [${message.stopped}]` : ""}`,
-      );
+    if (message.role === "user") {
+      const images = message.images ? ` [${message.images} image(s), not kept]` : "";
+      lines.push("", `User: ${message.text}${images}`);
+      continue;
+    }
+    // the answer, and what the app showed with it, in order
+    const said = message.parts
+      ? message.parts
+          .flatMap((part) =>
+            "text" in part && !part.step
+              ? [part.text.trim()]
+              : "app" in part && part.said
+                ? [`[${part.said}]`]
+                : [],
+          )
+          .filter(Boolean)
+          .join("\n\n")
+      : message.text;
+    lines.push("", `You answered: ${said || "(nothing)"}${message.stopped ? ` [${message.stopped}]` : ""}`);
   }
   return lines.join("\n");
 }

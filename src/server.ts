@@ -4,15 +4,18 @@
 // conversations after.
 //
 //   GET    <prefix>agents                   the agents, and whether each is installed
-//   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step
+//   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step (and
+//          <prefix>strings.ts               its words, which it imports)
 //   POST   <prefix>sessions                 {agent, context?, settings?, about?} → {id, agent, settings}: a new
 //                                            conversation, with the settings the page may change
 //   POST   <prefix>sessions/<id>/open       → {id, agent, settings, resumed}: a saved one, ready to go on
 //   POST   <prefix>sessions/<id>/settings   {id, value} → {settings}: change one (its model, its effort)
 //   POST   <prefix>sessions/<id>/agent      {agent, settings?} → {id, agent, settings}: go on with another agent,
 //                                            which gets the chat so far (same chat, same history)
-//   POST   <prefix>sessions/<id>/messages   {text, context?} → the answer, one JSON event per line (WireEvent);
-//                                            `context`: what the page shows now, for this message only
+//   POST   <prefix>sessions/<id>/messages   {text, context?, label?, images?} → the answer, one JSON event per
+//                                            line (WireEvent); `context`: what the page shows now (sent again
+//                                            only when it changed); `label`: shown instead of the text;
+//                                            `images`: [{mimeType, data (base64)}] to read with it
 //   POST   <prefix>sessions/<id>/cancel     stops the answer
 //   DELETE <prefix>sessions/<id>            forgets the conversation here (a saved one stays saved)
 //   GET    <prefix>chats[?about=key]        the saved chats, the latest first (with a `store`)
@@ -20,10 +23,17 @@
 //   PATCH  <prefix>chats/<id>               {name?, pinned?}: rename it (null: its first question again), pin it
 //   POST   <prefix>chats/order              {ids}: the pinned chats' order
 //   DELETE <prefix>chats/<id>               deletes it
+//   PATCH  <prefix>chats/<id>/apps/<part>   {data, text?}: what the app showed in an answer, changed (a card
+//                                            applied)
 //
 // With a `store` (a folder), every conversation is saved as it goes (src/store.ts), and one asked for after
 // a restart (or dropped here) is opened again: resumed by its agent when it can (it remembers everything),
 // else started afresh with the chat so far given as text.
+//
+// The app's own tools can be served over HTTP by the app itself (a ToolServer with a `url`): each conversation
+// calls them with an `x-acp-chat` header naming its chat, so a tool knows whose question it serves
+// (`about(id)`) and can show something in the answer being written (`show(id, data)`: a proposal as a card,
+// drawn by the page's `renderApp`).
 //
 // It doesn't check who's asking: the app's server must (a local address, a token), since a chat drives the
 // user's own agents on their subscriptions. It does insist on JSON bodies, so a page from another site can't
@@ -39,10 +49,11 @@ import {
   type ChatEvent,
   type Policy,
   type Session,
+  type Image,
   type SessionOption,
   type Setup,
 } from "./agent.ts";
-import { AnswerRecord, ChatStore, replay, type About, type StoredChat } from "./store.ts";
+import { AnswerRecord, ChatStore, replay, type About, type Store, type StoredChat } from "./store.ts";
 
 export type ChatServerOptions = {
   /** The agents offered, in the order shown (src/agents.ts: claude(), codex(), opencode()). */
@@ -62,12 +73,23 @@ export type ChatServerOptions = {
    * model and the effort. Never "mode": that's where an agent's permissions live.
    */
   settings?: string[];
-  /** A folder to save the chats in; without it, a conversation lasts as long as the server. */
-  store?: string;
+  /**
+   * Where to save the chats: a folder, or the app's own Store; without it, a conversation lasts as long as
+   * the server.
+   */
+  store?: string | Store;
 };
 
+/** Images sent with one message, at most, and the size of each (base64 characters: about 10 MB). */
+const MAX_IMAGES = 8;
+const MAX_IMAGE = 14_000_000;
+
 /** One line of an answer: the agent's events, and an error when the answer couldn't finish. */
-export type WireEvent = ChatEvent | { type: "error"; message: string };
+export type WireEvent =
+  | ChatEvent
+  | { type: "error"; message: string }
+  /** Something the app shows in the answer (chatServer's `show`). */
+  | { type: "app"; id: string; data: unknown };
 
 /** An agent as the page sees it. */
 export type AgentInfo = { id: string; label: string; available: boolean };
@@ -75,6 +97,13 @@ export type AgentInfo = { id: string; label: string; available: boolean };
 export type ChatServer = {
   /** The answer to a request under the prefix; null for any other request (not ours). */
   handle(request: Request): Promise<Response | null>;
+  /**
+   * Shows `data` in the answer the chat is writing (a tool's proposal, as a card the page draws); `text`
+   * says it in words for an agent picking the chat up afresh. False when the chat isn't answering.
+   */
+  show(chatId: string, data: unknown, text?: string): boolean;
+  /** What a chat is about (as the page said), for a tool serving it; undefined when unknown. */
+  about(chatId: string): About | undefined;
   /** Stops every agent started. */
   close(): void;
 };
@@ -90,6 +119,10 @@ type Conversation = {
   finished: Promise<void>;
   /** As saved (with a store). */
   chat: StoredChat;
+  /** What the page showed with the last message, as sent: not sent again while it's the same. */
+  shown: string;
+  /** The answer being written: where `show` puts things. */
+  writing: { send: (event: WireEvent) => void; record: AnswerRecord } | null;
 };
 
 /** How long a message waits for a stopped answer to end before it's refused as "still answering". */
@@ -98,7 +131,8 @@ const STOP_WAIT_MS = 15_000;
 export function chatServer(options: ChatServerOptions): ChatServer {
   const prefix = options.prefix ?? "/chat/";
   const maxSessions = options.maxSessions ?? 50;
-  const store = options.store ? new ChatStore(options.store) : null;
+  const store: Store | null =
+    typeof options.store === "string" ? new ChatStore(options.store) : (options.store ?? null);
   const agents = new Map<string, Promise<Agent>>();
   const conversations = new Map<string, Conversation>();
   const opening = new Map<string, Promise<{ conversation: Conversation; resumed: boolean }>>();
@@ -163,9 +197,12 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     const conversation = conversations.get(id);
     if (!conversation) return;
     stop(conversation);
-    conversation.session.agent.forget(conversation.session);
     conversations.delete(id);
+    conversation.session.agent.forget(conversation.session);
   }
+
+  /** Which chat a session is for, for the app's HTTP tools. */
+  const extras = (chatId: string) => ({ headers: { "x-acp-chat": chatId } });
 
   /**
    * Changes a saved chat's name or pin: in the conversation open here too (its next save would put the old
@@ -222,10 +259,10 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     let context = "";
     let resumed = true;
     try {
-      session = await agent.resumeSession(chat.session);
+      session = await agent.resumeSession(chat.session, extras(chat.id));
     } catch (error) {
       options.log?.(`${spec.label} couldn't resume chat ${chat.id}: ${(error as Error).message}`);
-      session = await agent.newSession();
+      session = await agent.newSession(extras(chat.id));
       context = replay(chat);
       resumed = false;
       chat.session = session.id;
@@ -239,6 +276,8 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       stopping: false,
       finished: Promise.resolve(),
       chat,
+      shown: "",
+      writing: null,
     };
     keep(chat.id, conversation);
     return { conversation, resumed };
@@ -259,8 +298,8 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       }));
       return Response.json({ agents: list }, { headers: { "cache-control": "no-store" } });
     }
-    if (method === "GET" && path === "element.js") {
-      return new Response(elementScript(), {
+    if (method === "GET" && (path === "element.js" || path === "strings.ts")) {
+      return new Response(script(path === "element.js" ? "element.ts" : "strings.ts"), {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" },
       });
     }
@@ -277,6 +316,37 @@ export function chatServer(options: ChatServerOptions): ChatServer {
           change(id, (chat) => chat.pinned !== undefined && ((chat.pinned = place), true));
       });
       return new Response(null, { status: 204 });
+    }
+    const part = /^chats\/([0-9a-f-]{36})\/apps\/([0-9a-f-]{36})$/.exec(path);
+    if (part) {
+      if (!store) return failure(404, "chats aren't saved here");
+      if (method !== "PATCH") return failure(405, "PATCH");
+      if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+        return failure(415, "send JSON");
+      const body = await json<{ data?: unknown; text?: unknown }>(request);
+      if (!body || !("data" in body)) return failure(400, "no data");
+      const [, chatId, partId] = part;
+      // still being written: changed in the answer's record, saved with it when it ends
+      const writing = conversations
+        .get(chatId!)
+        ?.writing?.record.parts.find((candidate) => "app" in candidate && candidate.id === partId);
+      if (writing && "app" in writing) {
+        writing.app = body.data;
+        if (typeof body.text === "string") writing.said = body.text;
+        return new Response(null, { status: 204 });
+      }
+      const changed = change(chatId!, (chat) => {
+        for (const message of chat.messages) {
+          const found =
+            message.role === "agent" ? message.parts?.find((p) => "app" in p && p.id === partId) : undefined;
+          if (!found || !("app" in found)) continue;
+          found.app = body.data;
+          if (typeof body.text === "string") found.said = body.text;
+          return true;
+        }
+        return false;
+      });
+      return changed ? new Response(null, { status: 204 }) : failure(404, "no such part");
     }
     const saved = /^chats(?:\/([0-9a-f-]{36}))?$/.exec(path);
     if (saved) {
@@ -349,15 +419,15 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       const spec = options.agents.find((candidate) => candidate.id === body?.agent);
       if (!spec) return failure(400, `no agent "${String(body?.agent)}"`);
       try {
+        const chatId = randomUUID();
         const agent = await agentFor(spec);
-        const session = await agent.newSession();
+        const session = await agent.newSession(extras(chatId));
         await apply(session, body?.settings ?? {});
         const context = typeof body?.context === "string" ? body.context : "";
         const about: About | undefined =
           typeof body?.about?.key === "string"
             ? { key: body.about.key, label: typeof body.about.label === "string" ? body.about.label : "" }
             : undefined;
-        const chatId = randomUUID();
         const now = Date.now();
         keep(chatId, {
           session,
@@ -377,6 +447,8 @@ export function chatServer(options: ChatServerOptions): ChatServer {
             updated: now,
             messages: [],
           },
+          shown: "",
+          writing: null,
         });
         return Response.json({ id: chatId, agent: agent.name, settings: visible(session) });
       } catch (error) {
@@ -421,10 +493,11 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (spec.id !== conversation.chat.agent) {
         try {
           const agent = await agentFor(spec);
-          const session = await agent.newSession();
+          const session = await agent.newSession(extras(id));
           await apply(session, body?.settings ?? {});
           conversation.session.agent.forget(conversation.session);
           conversation.session = session;
+          conversation.shown = "";
           // the new agent knows nothing of it: the chat so far goes before the next message
           conversation.context =
             conversation.chat.messages.length > 0 ? replay(conversation.chat) : conversation.chat.context;
@@ -458,12 +531,25 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       }
     }
 
-    const body = await json<{ text?: unknown; context?: unknown }>(request);
+    const body = await json<{ text?: unknown; context?: unknown; label?: unknown; images?: unknown }>(
+      request,
+    );
     const text = typeof body?.text === "string" ? body.text.trim() : "";
     // What the page shows as this is asked (a page, a selection): the agent reads it first, the chat keeps
     // only what was typed.
     const now = typeof body?.context === "string" ? body.context.trim() : "";
+    const label = typeof body?.label === "string" ? body.label.trim().slice(0, 200) : "";
     if (!text) return failure(400, "no text");
+    const images = imagesOf(body?.images);
+    if (typeof images === "string") return failure(400, images);
+    if (images.length > 0) {
+      const agent = conversation.session.agent;
+      if (!agent.readsImages) return failure(400, `${agent.spec.label} doesn't read images`);
+      const model = conversation.session.options.find((option) => option.category === "model");
+      const current = model?.values.find((value) => value.value === model.current);
+      if (current?.images === false)
+        return failure(400, `${current.name} doesn't read images: choose a model that does`);
+    }
     if (conversation.busy && conversation.stopping) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
@@ -476,12 +562,20 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     conversation.busy = true;
     conversation.stopping = false;
     // What the conversation is about (or the chat so far, picked up afresh) goes before the next message,
-    // then what the page shows now.
-    const message = [conversation.context, now, text].filter(Boolean).join("\n\n");
+    // then what the page shows now, unless the agent has it already.
+    const shown = now === conversation.shown ? "" : now;
+    const message = [conversation.context, shown, text].filter(Boolean).join("\n\n");
     conversation.context = "";
-    conversation.chat.messages.push({ role: "user", text, at: Date.now() });
+    conversation.shown = now;
+    conversation.chat.messages.push({
+      role: "user",
+      text,
+      ...(label ? { label } : {}),
+      ...(images.length > 0 ? { images: images.length } : {}),
+      at: Date.now(),
+    });
     save(conversation.chat);
-    return new Response(answer(conversation, message, save, store !== null), {
+    return new Response(answer(conversation, message, images, save, store !== null), {
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": "no-store",
@@ -497,6 +591,17 @@ export function chatServer(options: ChatServerOptions): ChatServer {
 
   return {
     handle,
+    show(chatId, data, text) {
+      const writing = conversations.get(chatId)?.writing;
+      if (!writing) return false;
+      const id = randomUUID();
+      writing.record.app(id, data, text);
+      writing.send({ type: "app", id, data });
+      return true;
+    },
+    about(chatId) {
+      return conversations.get(chatId)?.chat.about;
+    },
     close() {
       for (const starting of agents.values()) {
         starting.then((agent) => agent.close()).catch(() => {});
@@ -505,6 +610,22 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       conversations.clear();
     },
   };
+}
+
+/** The images of a message, checked: an error message when they aren't right. */
+function imagesOf(raw: unknown): Image[] | string {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return "images: a list";
+  if (raw.length > MAX_IMAGES) return `${MAX_IMAGES} images at most`;
+  const images: Image[] = [];
+  for (const item of raw as { mimeType?: unknown; data?: unknown }[]) {
+    if (typeof item?.mimeType !== "string" || !/^image\/(png|jpeg|gif|webp)$/.test(item.mimeType))
+      return "images: PNG, JPEG, GIF or WebP";
+    if (typeof item.data !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(item.data)) return "images: base64 data";
+    if (item.data.length > MAX_IMAGE) return "an image is too big (10 MB at most)";
+    images.push({ mimeType: item.mimeType, data: item.data });
+  }
+  return images;
 }
 
 function stop(conversation: Conversation): void {
@@ -521,6 +642,7 @@ function stop(conversation: Conversation): void {
 function answer(
   conversation: Conversation,
   message: string,
+  images: Image[],
   save: (chat: StoredChat) => void,
   kept: boolean,
 ): ReadableStream<Uint8Array> {
@@ -540,8 +662,9 @@ function answer(
           gone = true; // the reader went away meanwhile
         }
       };
+      conversation.writing = { send, record };
       try {
-        for await (const event of conversation.session.prompt(message)) {
+        for await (const event of conversation.session.prompt(message, images)) {
           send(event);
           if (event.type === "text") record.text(event.text, event.messageId);
           else if (event.type === "tool") {
@@ -558,6 +681,7 @@ function answer(
         stopped = (error as Error).message;
         send({ type: "error", message: stopped });
       } finally {
+        conversation.writing = null;
         conversation.chat.messages.push({
           role: "agent",
           text: record.answer,
@@ -591,21 +715,23 @@ function failure(status: number, message: string): Response {
   return Response.json({ error: message }, { status });
 }
 
-let element: string | null = null;
+const scripts = new Map<string, string>();
 
-/** element.ts as JavaScript: its types stripped by Node itself, once. */
-function elementScript(): string {
-  if (element === null) {
-    const source = readFileSync(new URL("./element.ts", import.meta.url), "utf8");
+/** One of the page's files (element.ts, strings.ts) as JavaScript: its types stripped by Node itself, once. */
+function script(file: string): string {
+  let code = scripts.get(file);
+  if (code === undefined) {
+    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
     // stripTypeScriptTypes is still marked experimental (Node 24–26) and warns on first use; the warning
     // would only confuse the app's log, so it's silenced for this one call.
     const warn = process.emitWarning.bind(process);
     process.emitWarning = (() => {}) as typeof process.emitWarning;
     try {
-      element = stripTypeScriptTypes(source);
+      code = stripTypeScriptTypes(source);
     } finally {
       process.emitWarning = warn;
     }
+    scripts.set(file, code);
   }
-  return element;
+  return code;
 }

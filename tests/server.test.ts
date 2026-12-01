@@ -138,6 +138,11 @@ test("element: served as JavaScript a browser can load (types stripped, valid sy
   const check = spawnSync(process.execPath, ["--check", "--input-type=module"], { input: script });
   expect(check.stderr.toString()).toBe("");
   expect(check.status).toBe(0);
+  // and the words it imports, from beside it
+  expect(script).toContain('from "./strings.ts"');
+  const words = await (await server.handle(call("strings.ts")))!.text();
+  expect(words).toContain("Gratuits seulement");
+  expect(spawnSync(process.execPath, ["--check", "--input-type=module"], { input: words }).status).toBe(0);
   server.close();
 });
 
@@ -152,16 +157,16 @@ test("element: answers are escaped, with a little Markdown, safe links and numbe
     ref.startsWith("hn/") ? { href: `https://hn.example/${ref}`, title: "A <title>" } : null;
 
   expect(markdown("<img src=x onerror=alert(1)> **bold** and *it*", null)).toBe(
-    '<p dir="auto">&lt;img src=x onerror=alert(1)&gt; <strong>bold</strong> and <em>it</em></p>',
+    '<p dir="ltr">&lt;img src=x onerror=alert(1)&gt; <strong>bold</strong> and <em>it</em></p>',
   );
   expect(markdown("[click](javascript:alert(1)) [ok](https://a.example/x?a=1&b=2)", null)).toBe(
-    '<p dir="auto">[click](javascript:alert(1)) <a href="https://a.example/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">ok</a></p>',
+    '<p dir="ltr">[click](javascript:alert(1)) <a href="https://a.example/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">ok</a></p>',
   );
   expect(markdown("- one\n- two\n\n1. first\n2. second", null)).toBe(
-    `<ul><li dir="auto">one</li><li dir="auto">two</li></ul><ol><li dir="auto">first</li><li dir="auto">second</li></ol>`,
+    `<ul dir="ltr"><li dir="ltr">one</li><li dir="ltr">two</li></ul><ol dir="ltr"><li dir="ltr">first</li><li dir="ltr">second</li></ol>`,
   );
   expect(markdown("```\n<b>x</b>\n```", null)).toBe("<pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre>");
-  expect(markdown("see `a*b*c` here", null)).toBe('<p dir="auto">see <code>a*b*c</code> here</p>');
+  expect(markdown("see `a*b*c` here", null)).toBe('<p dir="ltr">see <code>a*b*c</code> here</p>');
 
   const cited = markdown("Two views [hn/1, hn/2/3] and again [hn/1] [hn/4]; unknown [other/9].", cite);
   expect(cited).toContain('title="A &lt;title&gt;"');
@@ -187,33 +192,52 @@ test("element: the page's words become links as written; right-to-left text runs
     link: (ref: string) => (ref.startsWith("0:") ? null : { href: `#v=${ref}`, title: `verse ${ref}` }),
   };
   expect(markdown("Read 2:255 then 0:1, not `3:4` nor https://a.example/1:2", null, refs)).toBe(
-    '<p dir="auto">Read <a title="verse 2:255" href="#v=2:255">2:255</a> then 0:1, not <code>3:4</code> nor ' +
+    '<p dir="ltr">Read <a title="verse 2:255" href="#v=2:255">2:255</a> then 0:1, not <code>3:4</code> nor ' +
       '<a href="https://a.example/1:2" target="_blank" rel="noopener noreferrer">https://a.example/1:2</a></p>',
   );
   expect(markdown("x 1:1", null, { pattern: /1:1/g, link: () => ({ href: "javascript:x" }) })).toBe(
-    '<p dir="auto">x 1:1</p>',
+    '<p dir="ltr">x 1:1</p>',
   );
   // an Arabic run in an English line, an Arabic line, a Hebrew word in bold; tags and attributes untouched
   expect(markdown("The phrase «مرحبا بالعالم» (2:255)\n\n**שלום** world", null, refs)).toBe(
-    '<p dir="auto">The phrase «<span class="rtl" dir="rtl">مرحبا بالعالم</span>» ' +
+    '<p dir="ltr">The phrase «<span class="ar" dir="rtl">مرحبا بالعالم</span>» ' +
       '(<a title="verse 2:255" href="#v=2:255">2:255</a>)</p>' +
-      '<p dir="auto"><strong><span class="rtl" dir="rtl">שלום</span></strong> world</p>',
+      '<p dir="rtl"><strong><span class="ar">שלום</span></strong> world</p>',
   );
+});
+
+test("element: an Arabic paragraph and list run right to left, their Arabic flowing with the refs in it", async () => {
+  const { markdown, directionOf } = await import("../src/element.ts");
+  const refs = { pattern: /\b\d{1,3}:\d{1,3}\b/, link: (ref: string) => ({ href: `#v=${ref}` }) };
+  // a sentence of plain Arabic around a reference and a number, then a numbered list
+  const sentence =
+    "\u0627\u062D\u0641\u0638\u0647\u0627 29:5 \u0641\u064A \u0627\u0644\u0635\u0641\u062D\u0629 396.";
+  const item = "\u0627\u0642\u0631\u0623 \u0645\u0631\u062A\u064A\u0646";
+  const html = markdown(`${sentence}\n\n1. **29:1** ${item}\n2. ${item}`, null, refs);
+  expect(html.startsWith('<p dir="rtl"><span class="ar">')).toBe(true);
+  expect(html).not.toContain('dir="ltr"');
+  expect(html).toContain(
+    '<ol dir="rtl"><li dir="rtl"><strong><a href="#v=29:1">29:1</a></strong> <span class="ar">',
+  );
+  // the direction is the first letter's, as written (digits and links aside)
+  expect(directionOf("29:1 \u0627\u0642\u0631\u0623")).toBe("rtl");
+  expect(directionOf("[\u0627\u0642\u0631\u0623](https://a.example/x)")).toBe("rtl");
+  expect(directionOf("Read \u0627\u0642\u0631\u0623")).toBe("ltr");
 });
 
 test("element: tables, set apart even right after a line of text; anything else with bars stays text", async () => {
   const { markdown } = await import("../src/element.ts");
   expect(markdown("Compare:\n| | A | B |\n|---|:--:|---|\n| Verb | **x** | y \\| z |\nAfter.", null)).toBe(
-    '<p dir="auto">Compare:</p><div class="table"><table><thead><tr><th dir="auto"></th><th dir="auto">A</th><th dir="auto">B</th></tr></thead>' +
-      '<tbody><tr><td dir="auto">Verb</td><td dir="auto"><strong>x</strong></td><td dir="auto">y | z</td></tr></tbody></table></div>' +
-      '<p dir="auto">After.</p>',
+    '<p dir="ltr">Compare:</p><div class="table"><table><thead><tr><th dir="ltr"></th><th dir="ltr">A</th><th dir="ltr">B</th></tr></thead>' +
+      '<tbody><tr><td dir="ltr">Verb</td><td dir="ltr"><strong>x</strong></td><td dir="ltr">y | z</td></tr></tbody></table></div>' +
+      '<p dir="ltr">After.</p>',
   );
   // a list right under a line of text, and text right after it
   expect(markdown("**Cues:**\n- one\n- two\nThen this.", null)).toBe(
-    '<p dir="auto"><strong>Cues:</strong></p><ul><li dir="auto">one</li><li dir="auto">two</li></ul><p dir="auto">Then this.</p>',
+    '<p dir="ltr"><strong>Cues:</strong></p><ul dir="ltr"><li dir="ltr">one</li><li dir="ltr">two</li></ul><p dir="ltr">Then this.</p>',
   );
   // no rule under the first row: not a table
-  expect(markdown("| a | b |\n| c | d |", null)).toBe('<p dir="auto">| a | b |<br>| c | d |</p>');
+  expect(markdown("| a | b |\n| c | d |", null)).toBe('<p dir="ltr">| a | b |<br>| c | d |</p>');
 });
 
 test("element: a vocalized right-to-left line is a quote of its own; prose stays in the paragraph", async () => {
@@ -223,7 +247,7 @@ test("element: a vocalized right-to-left line is a quote of its own; prose stays
     "\u0630\u064E\u0647\u064E\u0628\u064E \u0627\u0644\u0648\u064E\u0644\u064E\u062F\u064F \u0625\u0650\u0644\u064E\u0649 \u0627\u0644\u0645\u064E\u062F\u0652\u0631\u064E\u0633\u064E\u0629\u0650";
   const html = markdown(`It reads:\n${vocalized} (1:2)\nThen more.`, null);
   expect(html).toBe(
-    `<p dir="auto">It reads:<span class="quote" dir="rtl"><span class="rtl" dir="rtl">${vocalized}</span> (1:2)</span>Then more.</p>`,
+    `<p dir="ltr">It reads:<span class="quote" dir="rtl"><span class="ar rtl">${vocalized}</span> (1:2)</span>Then more.</p>`,
   );
   // unvocalized Arabic, or a vocalized word inside English, stays inline
   expect(
@@ -577,5 +601,183 @@ test("store: chats can be renamed and pinned, pinned ones come first in their or
   } finally {
     server.close();
     rmSync(store, { recursive: true, force: true });
+  }
+});
+
+/** A store in the test cache, removed after. */
+async function withStore(run: (folder: string) => Promise<void>): Promise<void> {
+  const { mkdirSync } = await import("node:fs");
+  const cache = new URL("../node_modules/.cache/", import.meta.url).pathname;
+  mkdirSync(cache, { recursive: true });
+  const folder = mkdtempSync(join(cache, "acp-chat-store-"));
+  try {
+    await run(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+async function open(
+  server: ReturnType<typeof chatServer>,
+  json: unknown = { agent: "fake" },
+): Promise<string> {
+  return ((await (await server.handle(call("sessions", { json })))!.json()) as { id: string }).id;
+}
+
+test("server: the app's tools show cards in the answer being written; a card's change is saved", async () => {
+  await withStore(async (store) => {
+    const server = chatServer({ agents: [fake], cwd, setup, store });
+    try {
+      const id = await open(server, { agent: "fake", about: { key: "p1", label: "A patient" } });
+      expect(server.about(id)).toEqual({ key: "p1", label: "A patient" });
+      // not answering: nowhere to show it
+      expect(server.show(id, { kind: "x" })).toBe(false);
+      const response = (await server.handle(call(`sessions/${id}/messages`, { json: { text: "wait" } })))!;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(server.show(id, { kind: "bilan", tests: ["NFS"] }, "Bilan proposé : NFS")).toBe(true);
+      // read as it comes: the card, then changed while the answer is still being written
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      const { value } = await reader.read();
+      const shown = JSON.parse(value!.split("\n")[0]!) as { type: string; id: string; data: unknown };
+      expect(shown).toMatchObject({ type: "app", data: { kind: "bilan", tests: ["NFS"] } });
+      const early = await server.handle(
+        call(`chats/${id}/apps/${shown.id}`, {
+          method: "PATCH",
+          json: { data: { kind: "bilan", lines: 1 } },
+        }),
+      );
+      expect(early!.status).toBe(204);
+      await server.handle(call(`sessions/${id}/cancel`, { json: {} }));
+      while (!(await reader.read()).done);
+
+      const saved = async () =>
+        ((await (await server.handle(call(`chats/${id}`)))!.json()) as { chat: { messages: any[] } }).chat;
+      expect((await saved()).messages[1].parts).toContainEqual({
+        app: { kind: "bilan", lines: 1 },
+        id: shown.id,
+        said: "Bilan proposé : NFS",
+      });
+      const changed = await server.handle(
+        call(`chats/${id}/apps/${shown.id}`, {
+          method: "PATCH",
+          json: { data: { kind: "bilan", applied: true }, text: "Bilan proposé : NFS (appliqué)" },
+        }),
+      );
+      expect(changed!.status).toBe(204);
+      expect((await saved()).messages[1].parts).toContainEqual({
+        app: { kind: "bilan", applied: true },
+        id: shown.id,
+        said: "Bilan proposé : NFS (appliqué)",
+      });
+      // and an agent picking it up afresh reads it in words
+      const { replay } = await import("../src/store.ts");
+      expect(replay((await saved()) as never)).toContain("[Bilan proposé : NFS (appliqué)]");
+    } finally {
+      server.close();
+    }
+  });
+});
+
+test("server: a message's label and images; images refused by an agent that can't read them", async () => {
+  await withStore(async (store) => {
+    const server = chatServer({ agents: [fake], cwd, setup, store });
+    try {
+      const id = await open(server);
+      const png = { mimeType: "image/png", data: "iVBORw0KGgo=" };
+      const answer = await events(
+        (await server.handle(
+          call(`sessions/${id}/messages`, { json: { text: "show", label: "Read it", images: [png, png] } }),
+        ))!,
+      );
+      expect(JSON.parse((answer[0] as { text: string }).text).blocks).toEqual(["text", "image", "image"]);
+      const { chat } = (await (await server.handle(call(`chats/${id}`)))!.json()) as { chat: any };
+      expect(chat.messages[0]).toMatchObject({ role: "user", text: "show", label: "Read it", images: 2 });
+      const list = (await (await server.handle(call("chats")))!.json()) as { chats: { title: string }[] };
+      expect(list.chats[0]!.title).toBe("Read it");
+
+      const bad = await server.handle(
+        call(`sessions/${id}/messages`, {
+          json: { text: "x", images: [{ mimeType: "text/html", data: "PGI+" }] },
+        }),
+      );
+      expect(bad!.status).toBe(400);
+    } finally {
+      server.close();
+    }
+    const blind = chatServer({
+      agents: [{ ...fake, prepare: () => ({ instructionsInPrompt: false, env: { FAKE_NO_IMAGES: "1" } }) }],
+      cwd,
+      setup,
+    });
+    try {
+      const id = await open(blind);
+      const refused = await blind.handle(
+        call(`sessions/${id}/messages`, {
+          json: { text: "x", images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }] },
+        }),
+      );
+      expect(refused!.status).toBe(400);
+      expect(((await refused!.json()) as { error: string }).error).toMatch(/doesn't read images/);
+    } finally {
+      blind.close();
+    }
+  });
+});
+
+test("server: what the page shows goes to the agent only when it changed", async () => {
+  const server = chatServer({ agents: [fake], cwd, setup });
+  try {
+    const id = await open(server);
+    const prompt = async (context: string) =>
+      JSON.parse(
+        (
+          (
+            await events(
+              (await server.handle(call(`sessions/${id}/messages`, { json: { text: "show", context } })))!,
+            )
+          )[0] as { text: string }
+        ).text,
+      ).prompt as string;
+    expect(await prompt("Patient: 40 y")).toBe("Patient: 40 y\n\nshow");
+    expect(await prompt("Patient: 40 y")).toBe("show");
+    expect(await prompt("Patient: 40 y, 70 kg")).toBe("Patient: 40 y, 70 kg\n\nshow");
+  } finally {
+    server.close();
+  }
+});
+
+test("server: HTTP tool servers get the chat's id", async () => {
+  const server = chatServer({
+    agents: [fake],
+    cwd,
+    setup: {
+      instructions: "",
+      toolServers: [
+        { name: "app", url: "http://127.0.0.1:9/mcp", headers: { authorization: "Bearer t" }, tools: ["x"] },
+      ],
+    },
+  });
+  try {
+    const id = await open(server);
+    const shown = JSON.parse(
+      (
+        (
+          await events((await server.handle(call(`sessions/${id}/messages`, { json: { text: "show" } })))!)
+        )[0] as { text: string }
+      ).text,
+    );
+    expect(shown.session.mcpServers).toEqual([
+      {
+        type: "http",
+        name: "app",
+        url: "http://127.0.0.1:9/mcp",
+        headers: [
+          { name: "authorization", value: "Bearer t" },
+          { name: "x-acp-chat", value: id },
+        ],
+      },
+    ]);
+  } finally {
+    server.close();
   }
 });

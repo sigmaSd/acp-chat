@@ -10,21 +10,33 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { RpcError, RpcPeer } from "./rpc.ts";
 
-/** A tool server the agent starts (MCP over stdio), and the tools of it the app allows. */
+/**
+ * A tool server and the tools of it the app allows: one the agent starts (MCP over stdio), or one the app
+ * already serves over HTTP (MCP's streamable HTTP, inside the app's own server).
+ */
 export type ToolServer = {
   name: string;
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
   /** Tool names on this server; calls to them are allowed when the agent asks. */
   tools: string[];
-};
+} & (
+  | { command: string; args?: string[]; env?: Record<string, string> }
+  | {
+      url: string;
+      /** Sent with every call (a token). Each conversation adds `x-acp-chat`: which chat is calling. */
+      headers?: Record<string, string>;
+    }
+);
 
 /** What an agent needs to know to set itself up for one app. */
 export type Setup = {
   /** Instructions for the model: who it talks to and what for (replaces a coding agent's own prompt where the agent allows it). */
   instructions: string;
   toolServers: ToolServer[];
+  /**
+   * Lets the model search the web and read pages (each agent's own web tools), for an app whose answers
+   * need sources it doesn't have. Off by default: a page can then hold instructions for the model.
+   */
+  web?: boolean;
 };
 
 /**
@@ -37,11 +49,11 @@ export type SessionOption = {
   /** What kind of setting: "model", "thought_level" (effort), "mode", "speed"… */
   category: string;
   current: string;
-  values: { value: string; name: string; description?: string; free?: boolean }[];
+  values: { value: string; name: string; description?: string; free?: boolean; images?: boolean }[];
 };
 
-/** What an agent knows of one of its models beyond its name: whether it costs nothing to use. */
-export type ModelFacts = { free?: boolean };
+/** What an agent knows of one of its models beyond its name: whether it costs nothing, whether it reads images. */
+export type ModelFacts = { free?: boolean; images?: boolean };
 
 /** How to run one kind of agent; src/agents.ts has Claude's, Codex's and opencode's. */
 export type AgentSpec = {
@@ -87,6 +99,12 @@ export type ChatEvent =
   | { type: "refused"; title: string }
   | { type: "end"; stopReason: string };
 
+/** An image sent with a message: its type (image/png, image/jpeg…) and its bytes in base64. */
+export type Image = { mimeType: string; data: string };
+
+/** What a session is opened with beyond the setup: headers for the HTTP tool servers (`x-acp-chat`). */
+export type SessionExtras = { headers?: Record<string, string> };
+
 /** A tool call the agent wants permission for. */
 export type PermissionAsk = { title: string; kind?: string; rawInput?: unknown };
 
@@ -100,6 +118,11 @@ export type StartOptions = {
   policy?: Policy;
   /** The agent's stderr, for debugging. */
   log?: (line: string) => void;
+};
+
+/** What the agent says it can do, as ACP's initialize gives it (the parts read here). */
+type AgentCapabilities = {
+  promptCapabilities?: { image?: boolean };
 };
 
 type SessionUpdate = {
@@ -129,7 +152,16 @@ export function toolsOnly(setup: Setup): Policy {
         ),
     ),
   );
-  return (ask) => patterns.some((pattern) => pattern.test(ask.title));
+  return (ask) => patterns.some((pattern) => pattern.test(ask.title)) || (setup.web === true && isWeb(ask));
+}
+
+/**
+ * A call to an agent's own web tools: Claude's WebSearch and WebFetch (asked as "Fetch <url>", "Search
+ * <words>" or by name), opencode's websearch and webfetch. Codex's search runs without asking.
+ */
+function isWeb(ask: PermissionAsk): boolean {
+  if (ask.kind === "fetch" || ask.kind === "search") return true;
+  return /^(?:WebSearch|WebFetch|websearch|webfetch|web_search|web_fetch)\b/.test(ask.title);
 }
 
 function escape(text: string): string {
@@ -149,6 +181,9 @@ export class Agent {
   /** The spec's model facts, once read; a failed read is tried again with the next session. */
   #models: Record<string, ModelFacts> | null = null;
   #refusals = new Map<string, (title: string) => void>();
+  /** Each tool call's title as the agent announced it, by call id: Codex asks permission without one. */
+  #titles = new Map<string, string>();
+  #capabilities: AgentCapabilities;
 
   private constructor(
     spec: AgentSpec,
@@ -157,6 +192,7 @@ export class Agent {
     name: string,
     child: ChildProcess,
     peer: RpcPeer,
+    capabilities: AgentCapabilities,
   ) {
     this.spec = spec;
     this.name = name;
@@ -165,6 +201,7 @@ export class Agent {
     this.#options = options;
     this.#prepared = prepared;
     this.#policy = options.policy ?? toolsOnly(options.setup);
+    this.#capabilities = capabilities;
   }
 
   /** Starts the agent and runs ACP's handshake. */
@@ -195,14 +232,15 @@ export class Agent {
     );
 
     const init = await Promise.race([
-      peer.request<{ protocolVersion: number; agentInfo?: { name?: string; version?: string } }>(
-        "initialize",
-        {
-          protocolVersion: 1,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "acp-chat", version: "0.1.0" },
-        },
-      ),
+      peer.request<{
+        protocolVersion: number;
+        agentInfo?: { name?: string; version?: string };
+        agentCapabilities?: AgentCapabilities;
+      }>("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+        clientInfo: { name: "acp-chat", version: "0.1.0" },
+      }),
       failed,
     ]);
     if (init.protocolVersion !== 1) {
@@ -210,15 +248,20 @@ export class Agent {
       throw new Error(`${spec.label} speaks ACP version ${init.protocolVersion}; this client speaks 1`);
     }
     const name = [init.agentInfo?.name, init.agentInfo?.version].filter(Boolean).join(" ") || spec.label;
-    agent = new Agent(spec, options, prepared, name, child, peer);
+    agent = new Agent(spec, options, prepared, name, child, peer, init.agentCapabilities ?? {});
     return agent;
   }
 
+  /** Whether the agent reads images sent with a message. */
+  get readsImages(): boolean {
+    return this.#capabilities.promptCapabilities?.image === true;
+  }
+
   /** A new conversation. */
-  async newSession(): Promise<Session> {
+  async newSession(extras: SessionExtras = {}): Promise<Session> {
     const result = await this.#peer.request<{ sessionId: string; configOptions?: unknown[] }>(
       "session/new",
-      this.#sessionParams(),
+      this.#sessionParams(extras),
     );
     return this.#opened(result.sessionId, result.configOptions, true);
   }
@@ -228,25 +271,36 @@ export class Agent {
    * copy and picks up where it was, remembering everything (ACP's session/resume). Fails when the agent
    * can't (it doesn't resume, or no longer has that conversation).
    */
-  async resumeSession(sessionId: string): Promise<Session> {
+  async resumeSession(sessionId: string, extras: SessionExtras = {}): Promise<Session> {
     const result = await this.#peer.request<{ configOptions?: unknown[] }>("session/resume", {
       sessionId,
-      ...this.#sessionParams(),
+      ...this.#sessionParams(extras),
     });
     // the instructions went with the conversation's first message already
     return this.#opened(sessionId, result?.configOptions, false);
   }
 
-  #sessionParams(): Record<string, unknown> {
+  #sessionParams(extras: SessionExtras): Record<string, unknown> {
     const { setup, cwd } = this.#options;
+    const pairs = (record: Record<string, string> = {}) =>
+      Object.entries(record).map(([name, value]) => ({ name, value }));
     return {
       cwd,
-      mcpServers: setup.toolServers.map((server) => ({
-        name: server.name,
-        command: server.command,
-        args: server.args ?? [],
-        env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
-      })),
+      mcpServers: setup.toolServers.map((server) =>
+        "url" in server
+          ? {
+              type: "http",
+              name: server.name,
+              url: server.url,
+              headers: pairs({ ...server.headers, ...extras.headers }),
+            }
+          : {
+              name: server.name,
+              command: server.command,
+              args: server.args ?? [],
+              env: pairs(server.env),
+            },
+      ),
       ...(this.#prepared.sessionMeta ? { _meta: this.#prepared.sessionMeta } : {}),
     };
   }
@@ -279,7 +333,7 @@ export class Agent {
     }
   }
 
-  /** Forgets a session the app is done with (ACP has no call to close one). */
+  /** Forgets a session the app is done with, here only: the agent keeps its copy (to resume it later). */
   forget(session: Session): void {
     this.#sessions.delete(session.id);
   }
@@ -322,6 +376,10 @@ export class Agent {
   #onNotification(method: string, params: unknown): void {
     if (method !== "session/update") return;
     const { sessionId, update } = params as { sessionId: string; update: SessionUpdate };
+    if (update.toolCallId && update.title) {
+      this.#titles.set(update.toolCallId, update.title);
+      if (this.#titles.size > 1000) this.#titles.delete(this.#titles.keys().next().value!);
+    }
     if (update.sessionUpdate === "config_option_update" && update.configOptions) {
       this.#sessions.get(sessionId)?._setOptions(parseOptions(update.configOptions));
     }
@@ -332,10 +390,13 @@ export class Agent {
     if (method === "session/request_permission") {
       const { sessionId, toolCall, options } = params as {
         sessionId: string;
-        toolCall: { title?: string; kind?: string; rawInput?: unknown };
+        toolCall: { toolCallId?: string; title?: string; kind?: string; rawInput?: unknown };
         options: { optionId: string; kind: string }[];
       };
-      const ask = { title: toolCall.title ?? "", kind: toolCall.kind, rawInput: toolCall.rawInput };
+      // asked without a name (Codex): the name it announced the call with
+      const title =
+        toolCall.title || (toolCall.toolCallId ? this.#titles.get(toolCall.toolCallId) : "") || "";
+      const ask = { title, kind: toolCall.kind, rawInput: toolCall.rawInput };
       const allowed = this.#policy(ask);
       if (!allowed) this.#refusals.get(sessionId)?.(ask.title);
       const choice = options.find((option) => option.kind === (allowed ? "allow_once" : "reject_once"));
@@ -400,13 +461,18 @@ export class Session {
         // the catalogue's word first, else the naming: opencode's "-free", OpenRouter's ":free"
         const free = this.#models[value.value]?.free ?? (/[:-]free$/i.test(value.value) ? true : undefined);
         if (free !== undefined) value.free = free;
+        const images = this.#models[value.value]?.images;
+        if (images !== undefined) value.images = images;
       }
     }
     this.#options = options;
   }
 
-  /** Sends a message; the answer comes as events, ending with `end`. One message at a time per session. */
-  async *prompt(text: string): AsyncGenerator<ChatEvent> {
+  /**
+   * Sends a message, with images to read if any; the answer comes as events, ending with `end`. One message
+   * at a time per session.
+   */
+  async *prompt(text: string, images: Image[] = []): AsyncGenerator<ChatEvent> {
     if (this.#busy) throw new Error("this session is still answering");
     this.#busy = true;
     const queue: ChatEvent[] = [];
@@ -429,7 +495,10 @@ export class Session {
     this.agent
       ._request<{ stopReason: string }>("session/prompt", {
         sessionId: this.id,
-        prompt: [{ type: "text", text: message }],
+        prompt: [
+          { type: "text", text: message },
+          ...images.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+        ],
       })
       .then(
         (result) => push({ type: "end", stopReason: result.stopReason }),

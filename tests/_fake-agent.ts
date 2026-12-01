@@ -1,9 +1,11 @@
 // A fake ACP agent for the tests, run as its own process like a real one. What it does depends on the message:
 //   "hello"      answers "Hello" in two chunks
 //   "tools"      asks permission for digest's thread tool and for Bash, then reports what it was told
+//   "untitled"   asks permission for a call announced by name, without naming it (as Codex does)
 //   "wait"       answers nothing until cancelled
 //   "die"        exits mid-answer
-//   "show"       answers with what session/new got and the environment it was started with
+//   "show"       answers with what session/new got, the environment it was started with, and the prompt's
+//                blocks (text, images)
 //   "settings"   answers with the session's settings (model, effort, mode), as id=value
 //   "calls"      reports two tool calls, one as Claude sends them and one as Codex does
 //   anything else: echoes it
@@ -63,7 +65,14 @@ let cancelled: (() => void) | null = null;
 const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
   request: async (method, params) => {
     const p = params as Record<string, any>;
-    if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "fake", version: "1.0" } };
+    if (method === "initialize")
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: "fake", version: "1.0" },
+        agentCapabilities: {
+          promptCapabilities: { image: process.env.FAKE_NO_IMAGES !== "1" },
+        },
+      };
     if (method === "session/new") {
       lastSession = params;
       const sessionId = `s${++sessions}`;
@@ -93,6 +102,26 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
       if (text.endsWith("hello")) {
         say("Hel");
         say("lo");
+      } else if (text.endsWith("untitled")) {
+        // like Codex: the call announced with its name, permission asked without it
+        peer.notify("session/update", {
+          sessionId: p.sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "u1",
+            title: "mcp.digest.thread",
+            status: "pending",
+          },
+        });
+        const answer = await peer.request<{ outcome: { optionId?: string } }>("session/request_permission", {
+          sessionId: p.sessionId,
+          toolCall: { toolCallId: "u1" },
+          options: [
+            { optionId: "yes", name: "Allow", kind: "allow_once" },
+            { optionId: "no", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        say(`untitled=${answer.outcome.optionId}`);
       } else if (text.endsWith("tools")) {
         const outcomes: string[] = [];
         for (const title of ["mcp__digest__thread", "Bash"]) {
@@ -160,7 +189,14 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
             .join(" "),
         );
       } else if (text.endsWith("show")) {
-        say(JSON.stringify({ session: lastSession, env: process.env.FAKE_ENV ?? null, prompt: text }));
+        say(
+          JSON.stringify({
+            session: lastSession,
+            env: process.env.FAKE_ENV ?? null,
+            prompt: text,
+            blocks: p.prompt.map((block: { type: string }) => block.type),
+          }),
+        );
       } else {
         say(text);
       }
