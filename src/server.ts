@@ -13,7 +13,7 @@
 //   POST   <prefix>sessions/<id>/cancel     stops the answer
 //   DELETE <prefix>sessions/<id>            forgets the conversation here (a saved one stays saved)
 //   GET    <prefix>chats[?about=key]        the saved chats, the latest first (with a `store`)
-//   GET    <prefix>chats/<id>               one, whole
+//   GET    <prefix>chats/<id>               one, whole (and whether it's answering right now)
 //   DELETE <prefix>chats/<id>               deletes it
 //
 // With a `store` (a folder), every conversation is saved as it goes (src/store.ts), and one asked for after
@@ -37,7 +37,7 @@ import {
   type SessionOption,
   type Setup,
 } from "./agent.ts";
-import { ChatStore, replay, type About, type StoredChat, type StoredTool } from "./store.ts";
+import { AnswerRecord, ChatStore, replay, type About, type StoredChat } from "./store.ts";
 
 export type ChatServerOptions = {
   /** The agents offered, in the order shown (src/agents.ts: claude(), codex(), opencode()). */
@@ -255,7 +255,10 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (method === "GET") {
         const chat = store.get(id);
         return chat
-          ? Response.json({ chat, open: conversations.has(id) }, { headers: { "cache-control": "no-store" } })
+          ? Response.json(
+              { chat, open: conversations.has(id), answering: conversations.get(id)?.busy ?? false },
+              { headers: { "cache-control": "no-store" } },
+            )
           : failure(404, "no such chat");
       }
       if (method === "DELETE") {
@@ -425,9 +428,8 @@ function answer(
   let gone = false;
   let finish = () => {};
   conversation.finished = new Promise((resolve) => (finish = resolve));
-  let text = "";
+  const record = new AnswerRecord();
   let stopped: string | undefined;
-  const tools = new Map<string, StoredTool>();
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const send = (event: WireEvent) => {
@@ -441,20 +443,16 @@ function answer(
       try {
         for await (const event of conversation.session.prompt(message)) {
           send(event);
-          if (event.type === "text") text += event.text;
+          if (event.type === "text") record.text(event.text, event.messageId);
           else if (event.type === "tool") {
-            const known = tools.get(event.id) ?? { title: "", status: "" };
-            tools.set(event.id, {
-              title: event.title || known.title,
-              status: event.status || known.status,
-              ...((event.input ?? known.input) ? { input: event.input ?? known.input } : {}),
-              ...((event.output ?? known.output) !== undefined
-                ? { output: event.output ?? known.output }
-                : {}),
+            record.tool(event.id, {
+              title: event.title,
+              status: event.status,
+              input: event.input,
+              output: event.output,
             });
-          } else if (event.type === "refused") {
-            tools.set(`refused-${tools.size}`, { title: event.title, status: "refused" });
-          } else if (event.type === "end" && event.stopReason !== "end_turn") stopped = event.stopReason;
+          } else if (event.type === "refused") record.refused(event.title);
+          else if (event.type === "end" && event.stopReason !== "end_turn") stopped = event.stopReason;
         }
       } catch (error) {
         stopped = (error as Error).message;
@@ -462,8 +460,9 @@ function answer(
       } finally {
         conversation.chat.messages.push({
           role: "agent",
-          text,
-          tools: [...tools.values()],
+          text: record.answer,
+          tools: record.tools,
+          parts: record.parts,
           ...(stopped ? { stopped } : {}),
           at: Date.now(),
         });

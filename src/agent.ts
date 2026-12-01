@@ -71,7 +71,8 @@ export type AgentSpec = {
 
 /** One thing happening in an answer, in order. */
 export type ChatEvent =
-  | { type: "text"; text: string }
+  /** `messageId`: which message of the answer it belongs to, when the agent says (a note before a tool, the answer). */
+  | { type: "text"; text: string; messageId?: string }
   | { type: "thought"; text: string }
   | {
       type: "tool";
@@ -107,6 +108,7 @@ type SessionUpdate = {
   /** A message chunk's {type, text}; a tool call's list of contents. */
   content?: unknown;
   toolCallId?: string;
+  messageId?: string;
   title?: string;
   status?: string;
   rawInput?: unknown;
@@ -498,9 +500,11 @@ function toEvent(update: SessionUpdate): ChatEvent | null {
     case "agent_thought_chunk": {
       const chunk = update.content as { type?: string; text?: string } | undefined;
       if (chunk?.type !== "text") return null;
+      if (update.sessionUpdate === "agent_thought_chunk") return { type: "thought", text: chunk.text ?? "" };
       return {
-        type: update.sessionUpdate === "agent_message_chunk" ? "text" : "thought",
+        type: "text",
         text: chunk.text ?? "",
+        ...(typeof update.messageId === "string" ? { messageId: update.messageId } : {}),
       };
     }
     case "tool_call":

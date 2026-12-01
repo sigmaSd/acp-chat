@@ -15,12 +15,21 @@ export type StoredTool = {
   output?: string;
 };
 
+/**
+ * An answer in the order it came: text, tool calls, more text. A text followed by a tool call is a step
+ * (the agent saying what it's about to look up), not the answer.
+ */
+export type AnswerPart = { text: string; step?: boolean } | { tool: StoredTool };
+
 export type StoredMessage =
   | { role: "user"; text: string; at: number }
   | {
       role: "agent";
+      /** The answer itself: its text, without the steps. */
       text: string;
       tools: StoredTool[];
+      /** Everything, in order (chats saved before had only `text` and `tools`). */
+      parts?: AnswerPart[];
       /** How it ended when not normally: "cancelled", or the error. */
       stopped?: string;
       at: number;
@@ -112,6 +121,64 @@ export class ChatStore {
 
   delete(id: string): void {
     if (ID.test(id)) rmSync(join(this.folder, `${id}.json`), { force: true });
+  }
+}
+
+/**
+ * An answer as it comes, put in order: a new message, or text after a tool call, starts a new text part;
+ * a text part followed by a tool call becomes a step. The panel shows an answer by the same rule
+ * (element.ts, AnswerView).
+ */
+export class AnswerRecord {
+  readonly parts: AnswerPart[] = [];
+  #message: string | undefined;
+  #tools = new Map<string, StoredTool>();
+
+  text(text: string, messageId?: string): void {
+    const last = this.parts.at(-1);
+    const sameMessage = messageId === undefined || this.#message === undefined || messageId === this.#message;
+    if (last && "text" in last && sameMessage) last.text += text;
+    else this.parts.push({ text });
+    if (messageId !== undefined) this.#message = messageId;
+  }
+
+  /** A tool call or an update to one (only what changed is given). */
+  tool(id: string, update: Partial<StoredTool>): void {
+    const known = this.#tools.get(id);
+    if (known) {
+      for (const [key, value] of Object.entries(update)) {
+        if (value !== undefined && value !== "") (known as Record<string, unknown>)[key] = value;
+      }
+      return;
+    }
+    this.#stepBefore();
+    const tool: StoredTool = { title: update.title ?? "", status: update.status ?? "" };
+    if (update.input) tool.input = update.input;
+    if (update.output !== undefined) tool.output = update.output;
+    this.#tools.set(id, tool);
+    this.parts.push({ tool });
+  }
+
+  refused(title: string): void {
+    this.#stepBefore();
+    this.parts.push({ tool: { title, status: "refused" } });
+  }
+
+  /** The answer's own text: the text parts that aren't steps. */
+  get answer(): string {
+    return this.parts
+      .flatMap((part) => ("text" in part && !part.step ? [part.text.trim()] : []))
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  get tools(): StoredTool[] {
+    return this.parts.flatMap((part) => ("tool" in part ? [part.tool] : []));
+  }
+
+  #stepBefore(): void {
+    const last = this.parts.at(-1);
+    if (last && "text" in last) last.step = true;
   }
 }
 

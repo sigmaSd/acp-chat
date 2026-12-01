@@ -18,7 +18,7 @@
 
 import type { SessionOption } from "./agent.ts";
 import type { AgentInfo, WireEvent } from "./server.ts";
-import type { About, ChatSummary, StoredChat } from "./store.ts";
+import type { About, AnswerPart, ChatSummary, StoredChat, StoredTool } from "./store.ts";
 
 /** A ref the page knows, as a link. */
 export type Cite = (ref: string) => { href: string; title?: string } | null;
@@ -62,6 +62,8 @@ const STYLE = `
 }
 .agent > .text > :first-child { margin-top: 0; }
 .agent > .text > :last-child { margin-bottom: 0; }
+.agent > .step { font-size: .84rem; color: var(--_muted); margin-bottom: .25rem; }
+.agent > .tools + .text { margin-top: .35rem; }
 .agent p, .agent ul, .agent ol, .agent pre { margin: .55em 0; }
 .agent ul, .agent ol { padding-left: 1.3em; }
 .agent li { margin: .15em 0; }
@@ -312,20 +314,16 @@ export class AcpChat extends HTMLElement {
     this.#add("div", "user").textContent = text;
     this.#keepScrolled(() => this.#log.append(this.#copyButton(() => text, true)));
     const bubble = this.#add("div", "agent");
-    const tools = bubble.appendChild(document.createElement("ul"));
-    tools.className = "tools";
-    const body = bubble.appendChild(document.createElement("div"));
-    body.className = "text";
     const thinking = bubble.appendChild(document.createElement("div"));
     thinking.className = "thinking";
     thinking.textContent = "Thinking";
-    const toolLines = new Map<string, ToolLine>();
+    // Sent: down to it and its "Thinking", wherever the log was (a long paste grew the box below and moved
+    // the bottom away), and the answer is followed from there.
+    this.#log.scrollTop = this.#log.scrollHeight;
+    const view = new AnswerView(bubble, thinking, this.cite);
     const answering = new AbortController();
     this.#answering = answering;
     this.#busy(true);
-    let written = "";
-    // Text after a tool call is a new paragraph: agents often say what they'll look up, then answer.
-    let toolSinceText = false;
 
     try {
       const session = this.#session ?? (await (this.#opening ??= this.#open()));
@@ -359,23 +357,14 @@ export class AcpChat extends HTMLElement {
           const event = JSON.parse(line) as WireEvent;
           this.#keepScrolled(() => {
             if (event.type === "text") {
-              if (toolSinceText && written && !written.endsWith("\n\n")) written += "\n\n";
-              toolSinceText = false;
-              written += event.text;
               thinking.hidden = true;
-              body.innerHTML = markdown(written, this.cite);
+              view.text(event.text, event.messageId);
             } else if (event.type === "tool") {
-              toolSinceText = true;
-              let line = toolLines.get(event.id);
-              if (!line) {
-                line = new ToolLine(tools.appendChild(document.createElement("li")));
-                toolLines.set(event.id, line);
-              }
-              line.update(event);
+              // a tool at work: thinking again until the next text
+              thinking.hidden = false;
+              view.tool(event.id, event);
             } else if (event.type === "refused") {
-              const item = tools.appendChild(document.createElement("li"));
-              item.className = "refused";
-              item.textContent = `✗ refused: ${toolName(event.title)}`;
+              view.refused(event.title);
             } else if (event.type === "end" && event.stopReason !== "end_turn") {
               this.#note(
                 event.stopReason === "cancelled" ? "Stopped." : `Ended: ${event.stopReason}.`,
@@ -398,8 +387,8 @@ export class AcpChat extends HTMLElement {
       }
     } finally {
       thinking.remove();
-      if (!written && !tools.childElementCount) body.remove();
-      if (written) bubble.append(this.#copyButton(() => written));
+      const answer = view.answer;
+      if (answer) bubble.append(this.#copyButton(() => answer));
       if (this.#answering === answering) {
         this.#answering = null;
         this.#busy(false);
@@ -665,10 +654,23 @@ export class AcpChat extends HTMLElement {
 
   /** A saved chat: shown as it was, and ready to go on (resumed by its agent, or replayed to a new one). */
   async openChat(id: string): Promise<void> {
-    const { chat } = (await this.#call("GET", `chats/${id}`)) as { chat: StoredChat };
-    this.stop();
-    if (this.#session && this.#session !== id)
+    // the chat shown: back to it as it is, still answering if it was
+    if (id === this.#session) {
+      this.#hideHistory();
+      return;
+    }
+    const { chat, answering } = (await this.#call("GET", `chats/${id}`)) as {
+      chat: StoredChat;
+      answering: boolean;
+    };
+    if (this.#answering) {
+      // An answer still coming: it goes on, out of sight, and is saved with its chat when it's done (the
+      // conversation stays open on the server; asking it to forget it would stop the answer).
+      this.#answering = null;
+      this.#busy(false);
+    } else if (this.#session) {
       void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
+    }
     const generation = ++this.#generation;
     this.#hideHistory();
     this.#startedWith = chat.context;
@@ -680,6 +682,7 @@ export class AcpChat extends HTMLElement {
     this.#log.replaceChildren(this.#hint);
     this.#hint.hidden = chat.messages.length > 0;
     for (const message of chat.messages) this.#showStored(message);
+    if (answering) this.#note("Still answering here: open this chat again in a moment for the answer.");
     this.#log.scrollTop = this.#log.scrollHeight;
     this.#session = id;
     this.#opening = (async () => {
@@ -770,7 +773,9 @@ export class AcpChat extends HTMLElement {
         });
       });
     }
+    // the message box and menus belong to the chat: away while the list is shown (Back brings them back)
     this.#log.hidden = true;
+    this.shadowRoot!.querySelector("form")!.hidden = true;
     past.hidden = false;
   }
 
@@ -778,6 +783,7 @@ export class AcpChat extends HTMLElement {
     this.#past.hidden = true;
     this.#past.replaceChildren();
     this.#log.hidden = false;
+    this.shadowRoot!.querySelector("form")!.hidden = false;
   }
 
   /** A saved message, shown as it was. */
@@ -788,23 +794,18 @@ export class AcpChat extends HTMLElement {
       return;
     }
     const bubble = this.#add("div", "agent");
-    const tools = bubble.appendChild(document.createElement("ul"));
-    tools.className = "tools";
-    message.tools.forEach((tool, index) => {
-      const item = tools.appendChild(document.createElement("li"));
-      if (tool.status === "refused") {
-        item.className = "refused";
-        item.textContent = `✗ refused: ${toolName(tool.title)}`;
-        return;
-      }
-      new ToolLine(item).update({ type: "tool", id: String(index), ...tool });
+    const view = new AnswerView(bubble, null, this.cite);
+    // in order; chats saved before had the tools, then the text
+    const parts: AnswerPart[] = message.parts ?? [
+      ...message.tools.map((tool) => ({ tool })),
+      ...(message.text ? [{ text: message.text }] : []),
+    ];
+    parts.forEach((part, index) => {
+      if ("text" in part) view.text(part.text, `part-${index}`);
+      else if (part.tool.status === "refused") view.refused(part.tool.title);
+      else view.tool(String(index), part.tool);
     });
-    if (message.text) {
-      const body = bubble.appendChild(document.createElement("div"));
-      body.className = "text";
-      body.innerHTML = markdown(message.text, this.cite);
-      bubble.append(this.#copyButton(() => message.text));
-    }
+    if (message.text) bubble.append(this.#copyButton(() => message.text));
     if (message.stopped)
       this.#note(message.stopped === "cancelled" ? "Stopped." : `Ended: ${message.stopped}`, bubble);
   }
@@ -947,6 +948,94 @@ function when(time: number): string {
   if (date.toDateString() === today.toDateString()) return clock;
   if (date.toDateString() === yesterday.toDateString()) return `yesterday ${clock}`;
   return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
+/**
+ * An answer laid out in the order it came: a note from the agent ("I'll look up…"), its tool calls, then
+ * the answer itself. A new message, or text after a tool call, starts a new text block; a text block
+ * followed by a tool call is a step, shown small, as on its way to the answer. (The server saves answers
+ * by the same rule: store.ts, AnswerRecord.)
+ */
+class AnswerView {
+  #bubble: HTMLElement;
+  /** New blocks go before it (the "Thinking" line), or at the end. */
+  #before: Element | null;
+  #cite: Cite | null;
+  #blocks: (
+    | { kind: "text"; element: HTMLElement; raw: string; step: boolean }
+    | { kind: "tools"; element: HTMLUListElement }
+  )[] = [];
+  #message: string | undefined;
+  #lines = new Map<string, ToolLine>();
+
+  constructor(bubble: HTMLElement, before: Element | null, cite: Cite | null) {
+    this.#bubble = bubble;
+    this.#before = before;
+    this.#cite = cite;
+  }
+
+  text(text: string, messageId?: string): void {
+    const last = this.#blocks.at(-1);
+    const sameMessage = messageId === undefined || this.#message === undefined || messageId === this.#message;
+    if (messageId !== undefined) this.#message = messageId;
+    if (last?.kind === "text" && sameMessage) {
+      last.raw += text;
+      last.element.innerHTML = markdown(last.raw, this.#cite);
+      return;
+    }
+    const element = this.#add("div");
+    element.className = "text";
+    element.innerHTML = markdown(text, this.#cite);
+    this.#blocks.push({ kind: "text", element, raw: text, step: false });
+  }
+
+  tool(id: string, event: Partial<StoredTool> & { title?: string; status?: string }): void {
+    let line = this.#lines.get(id);
+    if (!line) {
+      line = new ToolLine(this.#tools().appendChild(document.createElement("li")));
+      this.#lines.set(id, line);
+    }
+    line.update({
+      type: "tool",
+      id,
+      title: event.title ?? "",
+      status: event.status ?? "",
+      input: event.input,
+      output: event.output,
+    });
+  }
+
+  refused(title: string): void {
+    const item = this.#tools().appendChild(document.createElement("li"));
+    item.className = "refused";
+    item.textContent = `✗ refused: ${toolName(title)}`;
+  }
+
+  /** The answer's own text, as written: the text blocks that aren't steps. */
+  get answer(): string {
+    return this.#blocks
+      .flatMap((block) => (block.kind === "text" && !block.step ? [block.raw.trim()] : []))
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
+  /** The tool list to add to: the last block if it's one, else a new one (the text before it is a step). */
+  #tools(): HTMLUListElement {
+    const last = this.#blocks.at(-1);
+    if (last?.kind === "tools") return last.element;
+    if (last?.kind === "text") {
+      last.step = true;
+      last.element.className = "text step";
+    }
+    const element = this.#add("ul") as HTMLUListElement;
+    element.className = "tools";
+    this.#blocks.push({ kind: "tools", element });
+    return element;
+  }
+
+  #add(tag: string): HTMLElement {
+    return this.#bubble.insertBefore(document.createElement(tag), this.#before);
+  }
 }
 
 /** How much of a tool's answer shows when its line is opened. */

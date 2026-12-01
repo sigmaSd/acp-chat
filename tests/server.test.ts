@@ -298,3 +298,71 @@ test("store: chats are saved as they go, listed, opened again after a restart, a
     rmSync(store, { recursive: true, force: true });
   }
 });
+
+test("store: a chat says when it's answering, and an answer left running is still saved", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const cache = new URL("../node_modules/.cache/", import.meta.url).pathname;
+  mkdirSync(cache, { recursive: true });
+  const store = mkdtempSync(join(cache, "acp-chat-store-"));
+  const server = chatServer({ agents: [fake], cwd, setup, store });
+  try {
+    const { id } = (await (await server.handle(call("sessions", { json: { agent: "fake" } })))!.json()) as {
+      id: string;
+    };
+    const waiting = events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "wait" } })))!,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const during = (await (await server.handle(call(`chats/${id}`)))!.json()) as { answering: boolean };
+    expect(during.answering).toBe(true);
+    await server.handle(call(`sessions/${id}/cancel`, { json: {} }));
+    await waiting;
+    const after = (await (await server.handle(call(`chats/${id}`)))!.json()) as {
+      answering: boolean;
+      chat: { messages: { role: string; stopped?: string }[] };
+    };
+    expect(after.answering).toBe(false);
+    expect(after.chat.messages.map((message) => `${message.role}:${message.stopped ?? ""}`)).toEqual([
+      "user:",
+      "agent:cancelled",
+    ]);
+  } finally {
+    server.close();
+    rmSync(store, { recursive: true, force: true });
+  }
+});
+
+test("answers: a note before a tool call is a step; the answer is the text after", async () => {
+  const { AnswerRecord } = await import("../src/store.ts");
+  // Codex: each message has its id
+  const codex = new AnswerRecord();
+  codex.text("I'll look up ", "m1");
+  codex.text("the posts.", "m1");
+  codex.tool("t1", { title: "mcp.digest.sql", status: "in_progress", input: { query: "SELECT 1" } });
+  codex.tool("t1", { title: "", status: "completed", output: "1" });
+  codex.text("There is ", "m2");
+  codex.text("one.", "m2");
+  expect(codex.parts).toEqual([
+    { text: "I'll look up the posts.", step: true },
+    { tool: { title: "mcp.digest.sql", status: "completed", input: { query: "SELECT 1" }, output: "1" } },
+    { text: "There is one." },
+  ]);
+  expect(codex.answer).toBe("There is one.");
+
+  // no ids: a tool call between texts is what splits them; two messages with no tool between stay apart
+  const plain = new AnswerRecord();
+  plain.text("Let me check.");
+  plain.refused("Bash");
+  plain.text("Done.");
+  expect(plain.parts).toEqual([
+    { text: "Let me check.", step: true },
+    { tool: { title: "Bash", status: "refused" } },
+    { text: "Done." },
+  ]);
+  expect(plain.answer).toBe("Done.");
+  const two = new AnswerRecord();
+  two.text("First.", "a");
+  two.text("Second.", "b");
+  expect(two.answer).toBe("First.\n\nSecond.");
+});
