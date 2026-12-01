@@ -94,7 +94,11 @@ export function whisper(options: WhisperOptions): Whisper {
         ),
       );
       child.once("exit", (code, signal) =>
-        reject(new Error(`${command} stopped (${signal ?? `exit ${code}`}): ${lastLines.trim().split("\n").at(-1) ?? ""}`)),
+        reject(
+          new Error(
+            `${command} stopped (${signal ?? `exit ${code}`}): ${lastLines.trim().split("\n").at(-1) ?? ""}`,
+          ),
+        ),
       );
     });
     const ready = Promise.race([waitFor(port), failed]);
@@ -179,7 +183,22 @@ function toWav(ffmpeg: string, audio: Uint8Array): Promise<Uint8Array<ArrayBuffe
   return new Promise((resolve, reject) => {
     const child = spawn(
       ffmpeg,
-      ["-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", "pipe:1"],
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        "pipe:0",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-c:a",
+        "pcm_s16le",
+        "-f",
+        "wav",
+        "pipe:1",
+      ],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
     const out: Buffer[] = [];
@@ -195,7 +214,9 @@ function toWav(ffmpeg: string, audio: Uint8Array): Promise<Uint8Array<ArrayBuffe
       ),
     );
     child.once("close", (code) =>
-      code === 0 ? resolve(copy(Buffer.concat(out))) : reject(new Error(`ffmpeg: ${problem.trim() || `exit ${code}`}`)),
+      code === 0
+        ? resolve(copy(Buffer.concat(out)))
+        : reject(new Error(`ffmpeg: ${problem.trim() || `exit ${code}`}`)),
     );
     child.stdin.on("error", () => {}); // ffmpeg may close its input early on a bad file: its exit says why
     child.stdin.end(audio);
