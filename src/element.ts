@@ -43,6 +43,7 @@ export type Refs = { pattern: RegExp; link: (match: string) => { href: string; t
 
 /** What the page says of a passage: found (ok) or not, in a few words, maybe with a link (http(s) or #…). */
 export type Verdict = { ok: boolean; note: string; href?: string; title?: string };
+// (an empty note shows the mark alone: ✓, its title saying more)
 
 /**
  * Checks a right-to-left passage of a finished answer against `sources`, what the answer's tools returned
@@ -86,7 +87,16 @@ const STYLE = `
   color: var(--_accent); }
 .check.warn { color: var(--_error); }
 a.check:hover { background: var(--_accent-soft); }
-.rtl { font-family: var(--chat-rtl-font, inherit); font-size: var(--chat-rtl-size, 1em); }
+.rtl { font-family: var(--chat-rtl-font, inherit); font-size: var(--chat-rtl-size, 1em); line-height: 1; }
+/* Lines with right-to-left words get room for them, all alike (the words themselves don't push lines apart) */
+.agent p:has(.rtl), .agent li:has(.rtl) { line-height: 2.1; }
+/* A quoted line (vocalized right-to-left text): a line of its own, right to left, in the page's quote size */
+.agent .quote { display: block; margin: .35em 0; font-size: var(--chat-quote-size, 1.25em); line-height: 2;
+  font-family: var(--chat-rtl-font, inherit); }
+.agent .quote .rtl { font-size: 1em; }
+/* Emphasis on right-to-left words: in the accent colour (fonts for them often have no bold, and a faked one
+   smears their marks) */
+strong .rtl { font-synthesis: none; color: var(--_accent); }
 .user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
@@ -1388,7 +1398,7 @@ class AnswerView {
         const mark = document.createElement(safe ? "a" : "span");
         mark.className = verdict.ok ? "check ok" : "check warn";
         mark.dir = "ltr";
-        mark.textContent = `${verdict.ok ? "✓" : "⚠"} ${verdict.note}`;
+        mark.textContent = `${verdict.ok ? "✓" : "⚠"}${verdict.note ? ` ${verdict.note}` : ""}`;
         if (verdict.title) mark.title = verdict.title;
         if (safe) {
           mark.setAttribute("href", safe);
@@ -1544,14 +1554,23 @@ export function markdown(text: string, cite: Cite | null, refs: Refs | null = nu
       } else if (lines.every((line) => numbered.test(line))) {
         html += `<ol>${lines.map((line) => `<li dir="auto">${inline(line.replace(numbered, ""), links, numbers)}</li>`).join("")}</ol>`;
       } else {
-        html += `<p dir="auto">${lines
-          .map((line) => {
-            const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
-            return heading
-              ? `<strong>${inline(heading[1]!, links, numbers)}</strong>`
-              : inline(line, links, numbers);
-          })
-          .join("<br>")}</p>`;
+        // a quoted line is a block of its own: no line break needed around it
+        const parts = lines.map((line) => {
+          const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+          if (heading)
+            return { block: false, html: `<strong>${inline(heading[1]!, links, numbers)}</strong>` };
+          if (quoted(line))
+            return {
+              block: true,
+              html: `<span class="quote" dir="rtl">${inline(line, links, numbers)}</span>`,
+            };
+          return { block: false, html: inline(line, links, numbers) };
+        });
+        html += `<p dir="auto">${parts
+          .map(
+            (part, index) => (index > 0 && !part.block && !parts[index - 1]!.block ? "<br>" : "") + part.html,
+          )
+          .join("")}</p>`;
       }
     }
   }
@@ -1562,6 +1581,17 @@ const REF_TEXT = String.raw`[\w-]+\/[\w-]+(?:\/[\w-]+)?`;
 const BRACKETS = String.raw`\[${REF_TEXT}(?:\s*[,;]\s*${REF_TEXT})*\]`;
 const REF = new RegExp(REF_TEXT, "g");
 const CITATIONS = new RegExp(String.raw`\s*${BRACKETS}(?:\s*${BRACKETS})*`, "g");
+
+/**
+ * A line that quotes right-to-left text rather than talks about it: nearly all its letters right-to-left, and
+ * vocalized (as scripture is quoted; prose isn't). Shown as a line of its own.
+ */
+function quoted(line: string): boolean {
+  const rtl = line.match(new RegExp(`[${RTL}]`, "g"))?.length ?? 0;
+  const ltr = line.replace(/\b\d+:\d+(?:-\d+)?\b/g, "").match(/[A-Za-z]/g)?.length ?? 0;
+  const marks = line.match(/[\u064B-\u065F\u0670\u06D6-\u06ED\u0591-\u05C7]/g)?.length ?? 0;
+  return rtl >= 8 && ltr <= rtl * 0.1 && marks / rtl >= 0.25;
+}
 
 /** Where an answer may link: the web, in a new tab, or a place in the page itself. */
 function anchor(href: string, label: string, attributes = ""): string | null {

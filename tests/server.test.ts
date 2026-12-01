@@ -201,6 +201,25 @@ test("element: the page's words become links as written; right-to-left text runs
   );
 });
 
+test("element: a vocalized right-to-left line is a quote of its own; prose stays in the paragraph", async () => {
+  const { markdown } = await import("../src/element.ts");
+  // a vocalized sentence (not scripture: any vocalized text is laid out the same)
+  const vocalized =
+    "\u0630\u064E\u0647\u064E\u0628\u064E \u0627\u0644\u0648\u064E\u0644\u064E\u062F\u064F \u0625\u0650\u0644\u064E\u0649 \u0627\u0644\u0645\u064E\u062F\u0652\u0631\u064E\u0633\u064E\u0629\u0650";
+  const html = markdown(`It reads:\n${vocalized} (1:2)\nThen more.`, null);
+  expect(html).toBe(
+    `<p dir="auto">It reads:<span class="quote" dir="rtl"><span class="rtl" dir="rtl">${vocalized}</span> (1:2)</span>Then more.</p>`,
+  );
+  // unvocalized Arabic, or a vocalized word inside English, stays inline
+  expect(
+    markdown(
+      "\u0645\u0631\u062D\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 \u0627\u0644\u062C\u0645\u064A\u0644 \u062C\u062F\u0627",
+      null,
+    ),
+  ).not.toContain("quote");
+  expect(markdown(`The word ${vocalized.split(" ")[0]} means went.`, null)).not.toContain("quote");
+});
+
 test("server: the page's context goes before each message it comes with, and isn't saved as typed", async () => {
   const folder = mkdtempSync(join(tmpdir(), "acp-chat-context-"));
   const server = chatServer({ agents: [fake], cwd, setup, store: folder });
