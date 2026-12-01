@@ -9,7 +9,8 @@
 //                                            conversation, with the settings the page may change
 //   POST   <prefix>sessions/<id>/open       → {id, agent, settings, resumed}: a saved one, ready to go on
 //   POST   <prefix>sessions/<id>/settings   {id, value} → {settings}: change one (its model, its effort)
-//   POST   <prefix>sessions/<id>/messages   {text} → the answer, one JSON event per line (WireEvent)
+//   POST   <prefix>sessions/<id>/messages   {text, context?} → the answer, one JSON event per line (WireEvent);
+//                                            `context`: what the page shows now, for this message only
 //   POST   <prefix>sessions/<id>/cancel     stops the answer
 //   DELETE <prefix>sessions/<id>            forgets the conversation here (a saved one stays saved)
 //   GET    <prefix>chats[?about=key]        the saved chats, the latest first (with a `store`)
@@ -426,8 +427,11 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       }
     }
 
-    const body = await json<{ text?: unknown }>(request);
+    const body = await json<{ text?: unknown; context?: unknown }>(request);
     const text = typeof body?.text === "string" ? body.text.trim() : "";
+    // What the page shows as this is asked (a page, a selection): the agent reads it first, the chat keeps
+    // only what was typed.
+    const now = typeof body?.context === "string" ? body.context.trim() : "";
     if (!text) return failure(400, "no text");
     if (conversation.busy && conversation.stopping) {
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -440,8 +444,9 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     if (conversation.busy) return failure(409, "still answering the last message");
     conversation.busy = true;
     conversation.stopping = false;
-    // What the conversation is about (or the chat so far, picked up afresh) goes before the next message.
-    const message = conversation.context ? `${conversation.context}\n\n${text}` : text;
+    // What the conversation is about (or the chat so far, picked up afresh) goes before the next message,
+    // then what the page shows now.
+    const message = [conversation.context, now, text].filter(Boolean).join("\n\n");
     conversation.context = "";
     conversation.chat.messages.push({ role: "user", text, at: Date.now() });
     save(conversation.chat);

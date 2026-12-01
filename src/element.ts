@@ -5,9 +5,17 @@
 //
 //   <acp-chat endpoint="/chat/"></acp-chat>
 //   chat.cite = (ref) => ({ href, title }) or null   which [refs] in answers become numbered links
+//   chat.refs = { pattern, link }                    words in answers that become links as written (2:255)
+//   chat.context = () => "…"                         what the page shows now, sent with each message
 //   chat.start(context, question?, about?)           a new conversation about something, optionally asked
 //   chat.reopen(key)                                 the latest saved chat about `key`; false when none
 //
+// A link goes to http or https (a new tab), or to `#…` in the page itself. Each tool call of an answer
+// being written fires a "tool" event (`detail`: ToolEvent, what's known of it so far), so the page can
+// follow along: open what a tool looked up, say. Calls shown from the history fire none.
+//
+// Text in a right-to-left script (Arabic, Hebrew…) runs right to left, each paragraph in the direction of
+// its first words, and in the page's --chat-rtl-font at --chat-rtl-size where it sets them.
 // With chatServer's `store`, chats are saved as they go: "History" lists them, and opening one shows it
 // and goes on with it (its agent resumes it, remembering everything, when it can). Each time the chat
 // shown changes, the element fires an "about" event with what it's about (`detail`: About or null).
@@ -22,6 +30,21 @@ import type { About, AnswerPart, ChatSummary, StoredChat, StoredTool } from "./s
 
 /** A ref the page knows, as a link. */
 export type Cite = (ref: string) => { href: string; title?: string } | null;
+
+/**
+ * Words the page links where they're written: every match of `pattern` (in the answer's text, escaped as
+ * HTML) whose `link` isn't null.
+ */
+export type Refs = { pattern: RegExp; link: (match: string) => { href: string; title?: string } | null };
+
+/** A tool call as known so far: each update adds to what came before. */
+export type ToolEvent = {
+  id: string;
+  title: string;
+  status: string;
+  input?: Record<string, unknown>;
+  output?: string;
+};
 
 const AGENT_KEY = "acp-chat-agent";
 /** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
@@ -45,6 +68,7 @@ const STYLE = `
 .log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
   display: flex; flex-direction: column; gap: 1rem; }
 .hint { margin: auto; max-width: 22rem; text-align: center; color: var(--_muted); font-size: .9rem; }
+.rtl { font-family: var(--chat-rtl-font, inherit); font-size: var(--chat-rtl-size, 1em); }
 .user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
@@ -187,6 +211,10 @@ select, .new { background: var(--chat-bg, Canvas); border: 1px solid var(--_line
 export class AcpChat extends HTMLElement {
   /** Which [refs] in answers become links (they stay plain text otherwise). */
   cite: Cite | null = null;
+  /** Words in answers that become links as they're written. */
+  refs: Refs | null = null;
+  /** What the page shows now: sent with each message for the agent to read first (not shown in the chat). */
+  context: (() => string) | null = null;
   #log: HTMLElement;
   #input: HTMLTextAreaElement;
   #send: HTMLButtonElement;
@@ -225,7 +253,7 @@ export class AcpChat extends HTMLElement {
 <div class="past" hidden></div>
 <form>
   <div class="models" hidden></div>
-  <textarea rows="1" aria-label="Message" placeholder="Ask… (Enter sends, Shift+Enter for a new line)"></textarea>
+  <textarea rows="1" dir="auto" aria-label="Message" placeholder="Ask… (Enter sends, Shift+Enter for a new line)"></textarea>
   <div class="row">
     <select aria-label="Agent" title="Which agent answers"></select>
     <span class="settings"></span>
@@ -344,7 +372,9 @@ export class AcpChat extends HTMLElement {
     if (!text || this.#answering) return;
     this.#input.value = "";
     this.#hint.hidden = true;
-    this.#add("div", "user").textContent = text;
+    const mine = this.#add("div", "user");
+    mine.dir = "auto";
+    mine.textContent = text;
     this.#keepScrolled(() => this.#log.append(this.#copyButton(() => text, true)));
     const bubble = this.#add("div", "agent");
     const thinking = bubble.appendChild(document.createElement("div"));
@@ -353,7 +383,14 @@ export class AcpChat extends HTMLElement {
     // Sent: down to it and its "Thinking", wherever the log was (a long paste grew the box below and moved
     // the bottom away), and the answer is followed from there.
     this.#log.scrollTop = this.#log.scrollHeight;
-    const view = new AnswerView(bubble, thinking, this.cite);
+    const view = new AnswerView(bubble, thinking, this.cite, this.refs);
+    const calls = new Map<string, ToolEvent>();
+    let context = "";
+    try {
+      context = this.context?.() ?? "";
+    } catch (error) {
+      console.error("acp-chat: context", error);
+    }
     const answering = new AbortController();
     this.#answering = answering;
     this.#busy(true);
@@ -365,7 +402,7 @@ export class AcpChat extends HTMLElement {
         fetch(this.#url(`sessions/${id}/messages`), {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify(context ? { text, context } : { text }),
           signal: answering.signal,
         });
       let response = await post(session);
@@ -396,6 +433,16 @@ export class AcpChat extends HTMLElement {
               // a tool at work: thinking again until the next text
               thinking.hidden = false;
               view.tool(event.id, event);
+              const known = calls.get(event.id);
+              const call: ToolEvent = {
+                id: event.id,
+                title: event.title || known?.title || "",
+                status: event.status || known?.status || "",
+                input: event.input ?? known?.input,
+                output: event.output ?? known?.output,
+              };
+              calls.set(event.id, call);
+              this.dispatchEvent(new CustomEvent<ToolEvent>("tool", { detail: call }));
             } else if (event.type === "refused") {
               view.refused(event.title);
             } else if (event.type === "end" && event.stopReason !== "end_turn") {
@@ -1045,12 +1092,14 @@ export class AcpChat extends HTMLElement {
   /** A saved message, shown as it was. */
   #showStored(message: StoredChat["messages"][number]): void {
     if (message.role === "user") {
-      this.#add("div", "user").textContent = message.text;
+      const mine = this.#add("div", "user");
+      mine.dir = "auto";
+      mine.textContent = message.text;
       this.#log.append(this.#copyButton(() => message.text, true));
       return;
     }
     const bubble = this.#add("div", "agent");
-    const view = new AnswerView(bubble, null, this.cite);
+    const view = new AnswerView(bubble, null, this.cite, this.refs);
     // in order; chats saved before had the tools, then the text
     const parts: AnswerPart[] = message.parts ?? [
       ...message.tools.map((tool) => ({ tool })),
@@ -1235,6 +1284,7 @@ class AnswerView {
   /** New blocks go before it (the "Thinking" line), or at the end. */
   #before: Element | null;
   #cite: Cite | null;
+  #refs: Refs | null;
   #blocks: (
     | { kind: "text"; element: HTMLElement; raw: string; step: boolean }
     | { kind: "tools"; element: HTMLUListElement }
@@ -1242,10 +1292,11 @@ class AnswerView {
   #message: string | undefined;
   #lines = new Map<string, ToolLine>();
 
-  constructor(bubble: HTMLElement, before: Element | null, cite: Cite | null) {
+  constructor(bubble: HTMLElement, before: Element | null, cite: Cite | null, refs: Refs | null) {
     this.#bubble = bubble;
     this.#before = before;
     this.#cite = cite;
+    this.#refs = refs;
   }
 
   text(text: string, messageId?: string): void {
@@ -1254,12 +1305,12 @@ class AnswerView {
     if (messageId !== undefined) this.#message = messageId;
     if (last?.kind === "text" && sameMessage) {
       last.raw += text;
-      last.element.innerHTML = markdown(last.raw, this.#cite);
+      last.element.innerHTML = markdown(last.raw, this.#cite, this.#refs);
       return;
     }
     const element = this.#add("div");
     element.className = "text";
-    element.innerHTML = markdown(text, this.#cite);
+    element.innerHTML = markdown(text, this.#cite, this.#refs);
     this.#blocks.push({ kind: "text", element, raw: text, step: false });
   }
 
@@ -1405,9 +1456,12 @@ function escape(text: string): string {
 /**
  * The answer as HTML: the text escaped first, then a little Markdown on it (paragraphs, lists, headings as
  * bold lines, **bold**, *italics*, `code`, fenced code, [links](https://…), bare links) and citations:
- * `[hn/123]` or `[hn/123, hn/456/789]` become numbered links where `cite` knows the ref.
+ * `[hn/123]` or `[hn/123, hn/456/789]` become numbered links where `cite` knows the ref, and `refs`' words
+ * links as written. Paragraphs and list items take the direction of their first words; right-to-left runs
+ * are marked (class "rtl") for their font.
  */
-export function markdown(text: string, cite: Cite | null): string {
+export function markdown(text: string, cite: Cite | null, refs: Refs | null = null): string {
+  const links = { cite, refs };
   const numbers = new Map<string, number>();
   const parts = text.split(/```[\w-]*\n?([\s\S]*?)(?:```|$)/);
   let html = "";
@@ -1423,16 +1477,16 @@ export function markdown(text: string, cite: Cite | null): string {
       const bullet = /^\s*[-*•]\s+/;
       const numbered = /^\s*\d+[.)]\s+/;
       if (lines.every((line) => bullet.test(line))) {
-        html += `<ul>${lines.map((line) => `<li>${inline(line.replace(bullet, ""), cite, numbers)}</li>`).join("")}</ul>`;
+        html += `<ul>${lines.map((line) => `<li dir="auto">${inline(line.replace(bullet, ""), links, numbers)}</li>`).join("")}</ul>`;
       } else if (lines.every((line) => numbered.test(line))) {
-        html += `<ol>${lines.map((line) => `<li>${inline(line.replace(numbered, ""), cite, numbers)}</li>`).join("")}</ol>`;
+        html += `<ol>${lines.map((line) => `<li dir="auto">${inline(line.replace(numbered, ""), links, numbers)}</li>`).join("")}</ol>`;
       } else {
-        html += `<p>${lines
+        html += `<p dir="auto">${lines
           .map((line) => {
             const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
             return heading
-              ? `<strong>${inline(heading[1]!, cite, numbers)}</strong>`
-              : inline(line, cite, numbers);
+              ? `<strong>${inline(heading[1]!, links, numbers)}</strong>`
+              : inline(line, links, numbers);
           })
           .join("<br>")}</p>`;
       }
@@ -1446,19 +1500,36 @@ const BRACKETS = String.raw`\[${REF_TEXT}(?:\s*[,;]\s*${REF_TEXT})*\]`;
 const REF = new RegExp(REF_TEXT, "g");
 const CITATIONS = new RegExp(String.raw`\s*${BRACKETS}(?:\s*${BRACKETS})*`, "g");
 
-function inline(line: string, cite: Cite | null, numbers: Map<string, number>): string {
+/** Where an answer may link: the web, in a new tab, or a place in the page itself. */
+function anchor(href: string, label: string, attributes = ""): string | null {
+  if (href.startsWith("#")) return `<a${attributes} href="${escape(href)}">${label}</a>`;
+  if (/^https?:\/\//.test(href))
+    return `<a${attributes} href="${escape(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  return null;
+}
+
+/** Letters of the right-to-left scripts: Hebrew, Arabic, Syriac, Thaana, N'Ko… and their presentation forms. */
+const RTL = String.raw`֐-ࣿיִ-﷿ﹰ-﻿`;
+const RTL_RUN = new RegExp(`[${RTL}](?:[${RTL}\\s\\u200C\\u200D]*[${RTL}])?`, "g");
+
+function inline(
+  line: string,
+  { cite, refs }: { cite: Cite | null; refs: Refs | null },
+  numbers: Map<string, number>,
+): string {
   // Code spans are set aside first, so nothing inside them is touched.
   const codes: string[] = [];
   let html = escape(line).replace(/`([^`]+)`/g, (_, code: string) => {
     codes.push(`<code>${code}</code>`);
-    return `\uE000${codes.length - 1}\uE000`;
+    return `${codes.length - 1}`;
   });
   const links: string[] = [];
   const keep = (anchor: string) => {
     links.push(anchor);
-    return `\uE001${links.length - 1}\uE001`;
+    return `${links.length - 1}`;
   };
   html = html
+    // already escaped: the href's & is &amp; as it should be
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, href: string) =>
       keep(`<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`),
     )
@@ -1470,17 +1541,45 @@ function inline(line: string, cite: Cite | null, numbers: Map<string, number>): 
       if (!cite) return whole;
       const anchors = whole.match(REF)!.map((ref) => {
         const target = cite(ref);
-        if (!target || !/^https?:\/\//.test(target.href)) return null;
+        if (!target) return null;
         if (!numbers.has(ref)) numbers.set(ref, numbers.size + 1);
-        return `<a class="cite" href="${escape(target.href)}" title="${escape(target.title ?? ref)}" target="_blank" rel="noopener noreferrer">${numbers.get(ref)}</a>`;
+        return anchor(
+          target.href,
+          String(numbers.get(ref)),
+          ` class="cite" title="${escape(target.title ?? ref)}"`,
+        );
       });
       return anchors.every(Boolean) ? keep(`<sup class="cites">${anchors.join("")}</sup>`) : whole;
-    })
+    });
+  if (refs) {
+    const pattern = new RegExp(refs.pattern.source, refs.pattern.flags.replace("g", "") + "g");
+    // only in the text between the links and code set aside
+    html = html
+      .split(/([\uE000\uE001]\d+[\uE000\uE001])/)
+      .map((piece, index) =>
+        index % 2 === 1
+          ? piece
+          : piece.replace(pattern, (match: string) => {
+              const target = refs.link(match);
+              const link =
+                target && anchor(target.href, match, target.title ? ` title="${escape(target.title)}"` : "");
+              return link ? keep(link) : match;
+            }),
+      )
+      .join("");
+  }
+  html = html
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>");
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/(\d+)/g, (_, n: string) => links[Number(n)]!)
+    .replace(/(\d+)/g, (_, n: string) => codes[Number(n)]!);
+  // right-to-left runs, in the text between tags
   return html
-    .replace(/\uE001(\d+)\uE001/g, (_, n: string) => links[Number(n)]!)
-    .replace(/\uE000(\d+)\uE000/g, (_, n: string) => codes[Number(n)]!);
+    .split(/(<[^>]*>)/)
+    .map((piece, index) =>
+      index % 2 === 1 ? piece : piece.replace(RTL_RUN, (run) => `<span class="rtl" dir="rtl">${run}</span>`),
+    )
+    .join("");
 }
 
 if (!customElements.get("acp-chat")) customElements.define("acp-chat", AcpChat);

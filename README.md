@@ -73,9 +73,20 @@ const response = await chat.handle(request);
 </script>
 ```
 
+A page the user moves around in can say more, as it goes:
+
+- `chat.context = () => "[on page 3, verse 2:255 selected]"`: sent with each message, read by the agent before
+  it; the chat shows and saves only what was typed.
+- `chat.refs = { pattern: /\b\d{1,3}:\d{1,3}\b/, link: (ref) => ({ href: `#v=${ref}` }) }`: words in answers
+  that become links as written (`cite` makes numbered ones of `[refs]`).
+- A link goes to http or https, in a new tab, or to `#…` in the page itself.
+- Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
+  output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
+
 The page colours it with CSS variables (`--chat-bg`, `--chat-surface`, `--chat-text`, `--chat-muted`,
 `--chat-line`, `--chat-accent`, `--chat-accent-soft`, `--chat-error`), which default to the system's
-light or dark colours. Answers are shown as text with a little Markdown, never as HTML, since the model
+light or dark colours. Right-to-left text (Arabic, Hebrew…) runs right to left, each paragraph in the
+direction of its first words, in `--chat-rtl-font` at `--chat-rtl-size` where the page sets them. Answers are shown as text with a little Markdown, never as HTML, since the model
 reads text written by others. Links go only to http and https.
 
 **Saved chats**: give `chatServer` a `store` (a folder) and every conversation is saved as it goes

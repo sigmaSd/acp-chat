@@ -3,6 +3,9 @@
 // JavaScript, and its answer formatting, which must never let the model's text through as HTML.
 
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import type { AgentSpec, Setup } from "../src/agent.ts";
 import { chatServer, type WireEvent } from "../src/server.ts";
@@ -149,16 +152,16 @@ test("element: answers are escaped, with a little Markdown, safe links and numbe
     ref.startsWith("hn/") ? { href: `https://hn.example/${ref}`, title: "A <title>" } : null;
 
   expect(markdown("<img src=x onerror=alert(1)> **bold** and *it*", null)).toBe(
-    "<p>&lt;img src=x onerror=alert(1)&gt; <strong>bold</strong> and <em>it</em></p>",
+    '<p dir="auto">&lt;img src=x onerror=alert(1)&gt; <strong>bold</strong> and <em>it</em></p>',
   );
   expect(markdown("[click](javascript:alert(1)) [ok](https://a.example/x?a=1&b=2)", null)).toBe(
-    '<p>[click](javascript:alert(1)) <a href="https://a.example/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">ok</a></p>',
+    '<p dir="auto">[click](javascript:alert(1)) <a href="https://a.example/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">ok</a></p>',
   );
   expect(markdown("- one\n- two\n\n1. first\n2. second", null)).toBe(
-    "<ul><li>one</li><li>two</li></ul><ol><li>first</li><li>second</li></ol>",
+    `<ul><li dir="auto">one</li><li dir="auto">two</li></ul><ol><li dir="auto">first</li><li dir="auto">second</li></ol>`,
   );
   expect(markdown("```\n<b>x</b>\n```", null)).toBe("<pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre>");
-  expect(markdown("see `a*b*c` here", null)).toBe("<p>see <code>a*b*c</code> here</p>");
+  expect(markdown("see `a*b*c` here", null)).toBe('<p dir="auto">see <code>a*b*c</code> here</p>');
 
   const cited = markdown("Two views [hn/1, hn/2/3] and again [hn/1] [hn/4]; unknown [other/9].", cite);
   expect(cited).toContain('title="A &lt;title&gt;"');
@@ -168,6 +171,67 @@ test("element: answers are escaped, with a little Markdown, safe links and numbe
     /views<sup class="cites"><a [^>]+>1<\/a><a [^>]+>2<\/a><\/sup> and again<sup class="cites"><a [^>]+>1<\/a><a [^>]+>3<\/a><\/sup>;/,
   );
   expect(cited).toContain(" unknown [other/9].");
+
+  // a link into the page itself opens there; any other kind of link isn't one
+  const local = markdown("See [hn/1] and [hn/2].", (ref) =>
+    ref === "hn/1" ? { href: "#post-1" } : { href: "javascript:alert(1)" },
+  );
+  expect(local).toContain('<a class="cite" title="hn/1" href="#post-1">1</a>');
+  expect(local).toContain(" and [hn/2].");
+});
+
+test("element: the page's words become links as written; right-to-left text runs right to left", async () => {
+  const { markdown } = await import("../src/element.ts");
+  const refs = {
+    pattern: /\b\d{1,3}:\d{1,3}\b/,
+    link: (ref: string) => (ref.startsWith("0:") ? null : { href: `#v=${ref}`, title: `verse ${ref}` }),
+  };
+  expect(markdown("Read 2:255 then 0:1, not `3:4` nor https://a.example/1:2", null, refs)).toBe(
+    '<p dir="auto">Read <a title="verse 2:255" href="#v=2:255">2:255</a> then 0:1, not <code>3:4</code> nor ' +
+      '<a href="https://a.example/1:2" target="_blank" rel="noopener noreferrer">https://a.example/1:2</a></p>',
+  );
+  expect(markdown("x 1:1", null, { pattern: /1:1/g, link: () => ({ href: "javascript:x" }) })).toBe(
+    '<p dir="auto">x 1:1</p>',
+  );
+  // an Arabic run in an English line, an Arabic line, a Hebrew word in bold; tags and attributes untouched
+  expect(markdown("The phrase «مرحبا بالعالم» (2:255)\n\n**שלום** world", null, refs)).toBe(
+    '<p dir="auto">The phrase «<span class="rtl" dir="rtl">مرحبا بالعالم</span>» ' +
+      '(<a title="verse 2:255" href="#v=2:255">2:255</a>)</p>' +
+      '<p dir="auto"><strong><span class="rtl" dir="rtl">שלום</span></strong> world</p>',
+  );
+});
+
+test("server: the page's context goes before each message it comes with, and isn't saved as typed", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "acp-chat-context-"));
+  const server = chatServer({ agents: [fake], cwd, setup, store: folder });
+  try {
+    const created = await server.handle(
+      call("sessions", { json: { agent: "fake", context: "About hn/1." } }),
+    );
+    const { id } = (await created!.json()) as { id: string };
+    const prompt = async (json: unknown) =>
+      JSON.parse(
+        (
+          (await events((await server.handle(call(`sessions/${id}/messages`, { json })))!))[0] as {
+            text: string;
+          }
+        ).text,
+      ).prompt as string;
+    expect(await prompt({ text: "show", context: "[on page 3]" })).toBe("About hn/1.\n\n[on page 3]\n\nshow");
+    expect(await prompt({ text: "show", context: "[on page 4]" })).toBe("[on page 4]\n\nshow");
+    expect(await prompt({ text: "show", context: 7 })).toBe("show");
+    const saved = (await (await server.handle(call(`chats/${id}`)))!.json()) as {
+      chat: { messages: { role: string; text: string }[] };
+    };
+    expect(saved.chat.messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual([
+      "show",
+      "show",
+      "show",
+    ]);
+  } finally {
+    server.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
 
 test("server: settings come with a conversation, saved ones are applied, and only model and effort change", async () => {
