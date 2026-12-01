@@ -3,7 +3,7 @@
 // JavaScript, and its answer formatting, which must never let the model's text through as HTML.
 
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
@@ -45,6 +45,7 @@ test("server: agents are listed with whether they're installed; other paths aren
       { id: "fake", label: "Fake", available: true },
       { id: "missing", label: "Missing", available: false },
     ],
+    transcribe: false,
   });
   expect(await server.handle(new Request("http://127.0.0.1/elsewhere"))).toBeNull();
   server.close();
@@ -307,6 +308,64 @@ test("server: a chat goes on with another agent, which gets the chat so far; sam
     );
   } finally {
     server.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("server: speech to text only with an engine, audio only, 10 MB at most; the engine gets bytes and type", async () => {
+  const heard: { size: number; type: string }[] = [];
+  const transcribe = async (audio: Uint8Array, type: string) => {
+    heard.push({ size: audio.length, type });
+    return "hello there";
+  };
+  const plain = chatServer({ agents: [fake], cwd, setup });
+  const speaking = chatServer({ agents: [fake], cwd, setup, transcribe });
+  try {
+    const flag = async (server: typeof plain) =>
+      ((await (await server.handle(call("agents")))!.json()) as { transcribe: boolean }).transcribe;
+    expect(await flag(plain)).toBe(false);
+    expect(await flag(speaking)).toBe(true);
+    const post = (server: typeof plain, body: BodyInit, type: string) =>
+      server.handle(new Request("http://127.0.0.1/chat/transcribe", { method: "POST", headers: { "content-type": type }, body }));
+
+    expect((await post(plain, new Uint8Array(10), "audio/webm"))!.status).toBe(404);
+    const ok = await post(speaking, new Uint8Array(1234), "audio/webm;codecs=opus");
+    expect(await ok!.json()).toEqual({ text: "hello there" });
+    expect(heard).toEqual([{ size: 1234, type: "audio/webm" }]);
+    // what a form from another site could send, and nothing at all
+    expect((await post(speaking, "x", "text/plain"))!.status).toBe(415);
+    expect((await post(speaking, "x", "multipart/form-data; boundary=x"))!.status).toBe(415);
+    expect((await post(speaking, new Uint8Array(0), "audio/webm"))!.status).toBe(400);
+    expect((await post(speaking, new Uint8Array(10 * 1024 * 1024 + 1), "audio/webm"))!.status).toBe(413);
+    expect((await speaking.handle(call("transcribe")))!.status).toBe(405);
+    expect(heard).toHaveLength(1);
+  } finally {
+    plain.close();
+    speaking.close();
+  }
+});
+
+test("whisper: starts whisper.cpp's server on first use, sends it the speech as wav, says what's missing", async () => {
+  const { whisper } = await import("../src/whisper.ts");
+  const folder = mkdtempSync(join(tmpdir(), "acp-chat-whisper-"));
+  const model = join(folder, "ggml-test.bin");
+  writeFileSync(model, "");
+  const server = join(folder, "whisper-server");
+  writeFileSync(server, `#!/bin/sh\nexec "${process.execPath}" "${new URL("./_fake-whisper.ts", import.meta.url).pathname}" "$@"\n`);
+  chmodSync(server, 0o755);
+  // a second of tone, as a browser would record it (opus in webm), made by ffmpeg
+  const speech = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libopus", "-f", "webm", "pipe:1"], { maxBuffer: 1 << 24 }).stdout;
+  const engine = whisper({ model, command: server, language: "ar", prompt: "tafsir" });
+  try {
+    expect(speech.length).toBeGreaterThan(100);
+    expect(await engine(new Uint8Array(speech), "audio/webm")).toBe("wav=true model=ggml-test.bin language=ar prompt=tafsir");
+    // the server is kept: a second one goes to the same
+    expect(await engine(new Uint8Array(speech), "audio/webm")).toContain("wav=true");
+    await expect(engine(new Uint8Array([1, 2, 3]), "audio/webm")).rejects.toThrow(/ffmpeg/);
+    await expect(whisper({ model: join(folder, "none.bin"), command: server })(new Uint8Array(speech), "audio/webm")).rejects.toThrow(/no Whisper model/);
+    await expect(whisper({ model, command: join(folder, "absent") })(new Uint8Array(speech), "audio/webm")).rejects.toThrow(/isn't installed/);
+  } finally {
+    engine.close();
     rmSync(folder, { recursive: true, force: true });
   }
 });

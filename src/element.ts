@@ -9,6 +9,7 @@
 //   chat.context = () => "…"                         what the page shows now, sent with each message
 //   chat.check = (passage, sources) => verdict       checks each right-to-left passage of a finished answer
 //   <acp-chat maximizable>, chat.maximized            a button to make the chat bigger: a "maximize" event
+//   (chatServer's `transcribe`)                      a microphone: speech written into the box, not sent
 //   chat.start(context, question?, about?)           a new conversation about something, optionally asked
 //   chat.reopen(key)                                 the latest saved chat about `key`; false when none
 //   chat.send(text, { label, images })               asks, shown as `label`, with images to read
@@ -142,6 +143,11 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
 .user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
+.mic { gap: .25rem; }
+.mic.recording { color: var(--_error);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 7px) color-mix(in srgb, var(--_error) 30%, transparent); }
+.mic .time { font-size: .75rem; font-variant-numeric: tabular-nums; }
+.mic.working { cursor: progress; animation: pulse 1.2s ease-in-out infinite; }
 .copy { display: inline-flex; align-items: center; justify-content: center; color: var(--_muted); background: none;
   border: 0; padding: .25rem; border-radius: 6px; cursor: pointer; }
 .copy svg { width: 15px; height: 15px; }
@@ -365,6 +371,7 @@ export class AcpChat extends HTMLElement {
       <button type="button" class="icon maximize" part="maximize" hidden></button>
       <button type="button" class="history" hidden></button>
       <button type="button" class="new"></button>
+      <button type="button" class="icon mic" part="mic" hidden></button>
       <button type="submit" class="send"></button>
     </span>
   </div>
@@ -470,6 +477,155 @@ export class AcpChat extends HTMLElement {
       this.#drawMaximize();
     }
     this.#agentsLoaded = this.#loadAgents();
+  }
+
+  /** The recording in progress: Esc or the button's second press ends it. */
+  #recording: {
+    recorder: MediaRecorder;
+    stream: MediaStream;
+    chunks: Blob[];
+    started: number;
+    tick: ReturnType<typeof setInterval>;
+    audio: AudioContext | null;
+    cancelled: boolean;
+  } | null = null;
+
+  #offerMicrophone(): void {
+    const mic = this.shadowRoot!.querySelector<HTMLButtonElement>(".mic")!;
+    mic.hidden = false;
+    this.#drawMicrophone();
+    mic.addEventListener("click", () => {
+      if (mic.classList.contains("working")) return;
+      if (this.#recording) this.#endRecording(false);
+      else void this.#record();
+    });
+    this.shadowRoot!.addEventListener("keydown", (event) => {
+      if ((event as KeyboardEvent).key === "Escape" && this.#recording) {
+        event.preventDefault();
+        this.#endRecording(true);
+      }
+    });
+  }
+
+  #drawMicrophone(state: "idle" | "recording" | "working" = "idle", seconds = 0): void {
+    const mic = this.shadowRoot!.querySelector<HTMLButtonElement>(".mic")!;
+    mic.classList.toggle("recording", state === "recording");
+    mic.classList.toggle("working", state === "working");
+    mic.innerHTML = state === "recording" ? STOP_ICON : MIC_ICON;
+    if (state === "recording") {
+      const time = mic.appendChild(document.createElement("span"));
+      time.className = "time";
+      time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    }
+    mic.title = this.#say(state === "recording" ? "dictateStop" : state === "working" ? "transcribing" : "dictate");
+    mic.setAttribute("aria-label", mic.title);
+    mic.setAttribute("aria-pressed", String(state === "recording"));
+  }
+
+  /** Starts recording from the microphone (the browser asks the first time). */
+  async #record(): Promise<void> {
+    if (!isSecureContext) {
+      this.#note(this.#say("needsSecurePage"));
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      this.#note(this.#say("noMicrophone", { error: (error as Error).message }));
+      return;
+    }
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm"].find((candidate) =>
+      MediaRecorder.isTypeSupported(candidate),
+    );
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const chunks: Blob[] = [];
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    });
+    // how loud: a ring around the button that follows the voice
+    let audio: AudioContext | null = null;
+    let level: AnalyserNode | null = null;
+    try {
+      audio = new AudioContext();
+      level = audio.createAnalyser();
+      level.fftSize = 256;
+      audio.createMediaStreamSource(stream).connect(level);
+    } catch {
+      audio = null; // no meter, the recording still works
+    }
+    const mic = this.shadowRoot!.querySelector<HTMLButtonElement>(".mic")!;
+    const samples = new Uint8Array(128);
+    const started = Date.now();
+    const tick = setInterval(() => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      if (seconds >= MAX_RECORDING_S) return this.#endRecording(false);
+      if (level) {
+        level.getByteTimeDomainData(samples);
+        const peak = samples.reduce((top, sample) => Math.max(top, Math.abs(sample - 128)), 0) / 128;
+        mic.style.setProperty("--level", peak.toFixed(2));
+      }
+      const time = mic.querySelector(".time");
+      if (time) time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    }, 100);
+    this.#recording = { recorder, stream, chunks, started, tick, audio, cancelled: false };
+    recorder.addEventListener("stop", () => void this.#recorded(recorder.mimeType || type || "audio/webm", chunks));
+    recorder.start();
+    this.#drawMicrophone("recording");
+  }
+
+  /** Stops recording: cancelled (Esc), nothing more; else the speech goes to be written down. */
+  #endRecording(cancel: boolean): void {
+    const recording = this.#recording;
+    if (!recording) return;
+    recording.cancelled = cancel;
+    clearInterval(recording.tick);
+    for (const track of recording.stream.getTracks()) track.stop();
+    void recording.audio?.close().catch(() => {});
+    if (recording.recorder.state !== "inactive") recording.recorder.stop();
+    this.shadowRoot!.querySelector<HTMLElement>(".mic")!.style.removeProperty("--level");
+    if (cancel) {
+      this.#recording = null;
+      this.#drawMicrophone();
+    }
+  }
+
+  /** The recording, written down by the server, put in the box where the cursor is (not sent). */
+  async #recorded(type: string, chunks: Blob[]): Promise<void> {
+    const recording = this.#recording;
+    this.#recording = null;
+    if (!recording || recording.cancelled || chunks.length === 0) {
+      this.#drawMicrophone();
+      return;
+    }
+    this.#drawMicrophone("working");
+    try {
+      const response = await fetch(this.#url("transcribe"), {
+        method: "POST",
+        headers: { "content-type": type },
+        body: new Blob(chunks, { type }),
+      });
+      if (!response.ok) throw new Error(await problem(response));
+      const { text } = (await response.json()) as { text: string };
+      if (text) this.#insert(text);
+    } catch (error) {
+      this.#note(this.#say("couldntTranscribe", { error: (error as Error).message }));
+    } finally {
+      this.#drawMicrophone();
+    }
+  }
+
+  /** Text put in the message box at the cursor, spaced from what's around it. */
+  #insert(text: string): void {
+    const box = this.#input;
+    const start = box.selectionStart ?? box.value.length;
+    const end = box.selectionEnd ?? start;
+    const before = box.value.slice(0, start);
+    const after = box.value.slice(end);
+    const piece = `${before && !/\s$/.test(before) ? " " : ""}${text}${after && !/^\s/.test(after) ? " " : ""}`;
+    box.setRangeText(piece, start, end, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.focus();
   }
 
   /**
@@ -1415,7 +1571,12 @@ export class AcpChat extends HTMLElement {
 
   async #loadAgents(): Promise<void> {
     try {
-      const { agents } = (await this.#call("GET", "agents")) as { agents: AgentInfo[] };
+      const { agents, transcribe } = (await this.#call("GET", "agents")) as {
+        agents: AgentInfo[];
+        transcribe?: boolean;
+      };
+      // speech to text, when the server has an engine and the browser lets the page record
+      if (transcribe && typeof MediaRecorder !== "undefined" && navigator.mediaDevices) this.#offerMicrophone();
       let saved: string | null = null;
       try {
         saved = localStorage.getItem(AGENT_KEY);
@@ -1619,6 +1780,12 @@ const COPY_ICON = ICON(
 const CHECK_ICON = ICON('<path d="M20 6 9 17l-5-5"/>');
 const BACK_ICON = ICON('<path d="M19 12H5M12 19l-7-7 7-7"/>');
 const MAXIMIZE_ICON = ICON('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>');
+const MIC_ICON = ICON(
+  '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/>',
+);
+const STOP_ICON = ICON('<rect x="6" y="6" width="12" height="12" rx="2"/>');
+/** A dictation's longest: a message, not a lecture (and the server takes 10 MB at most). */
+const MAX_RECORDING_S = 120;
 const RESTORE_ICON = ICON('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>');
 const MORE_ICON = ICON(
   '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',

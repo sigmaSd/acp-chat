@@ -87,6 +87,22 @@ A page the user moves around in can say more, as it goes:
 - `<acp-chat maximizable>`: a button to make the chat bigger. It sets `maximized` (an attribute and a property)
   and fires a `maximize` event (`detail`: the new state); what bigger means is the page's to decide. Hide it
   where it makes no sense with `acp-chat::part(maximize) { display: none }`.
+- **Dictation**: give `chatServer` a `transcribe` engine and the panel gets a microphone. Press it, speak, press
+  again (Esc cancels): the speech is written into the message box where the cursor is, not sent. The engine
+  here is a local Whisper, so no one's voice leaves the computer:
+
+  ```ts
+  import { whisper } from "acp-chat";
+  chatServer({ …, transcribe: whisper({ model: "…/ggml-large-v3-turbo-q5_0.bin", prompt: "words to expect" }) });
+  ```
+
+  It runs whisper.cpp's `whisper-server` (Fedora: `sudo dnf install whisper-cpp`) on 127.0.0.1, started on the
+  first dictation and kept with its model loaded, stopped after 10 idle minutes and on close; ffmpeg turns the
+  browser's recording into the wav it reads. Models: the `ggml-*.bin` files of
+  [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) (large-v3-turbo handles English and
+  Arabic well); keeping them in `~/.local/share/acp-chat/whisper/` lets apps share one. The route
+  (`POST <prefix>transcribe`) takes audio only, 10 MB at most, and keeps none of it. The microphone needs a
+  secure page: https, or 127.0.0.1 on the same computer.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
 - `chat.describeTool = (tool) => "💊 Drugs: amoxicillin" | "" | null`: the page's own words for a tool call
