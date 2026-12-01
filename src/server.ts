@@ -4,8 +4,9 @@
 // conversations after.
 //
 //   GET    <prefix>agents                   the agents, and whether each is installed; whether speech to text is on
-//   POST   <prefix>transcribe               audio (audio/*, 10 MB at most) → {text}: speech to text (with a
-//                                            `transcribe` engine); the audio is never kept
+//   POST   <prefix>transcribe[?language=ar] audio (audio/*, 10 MB at most) → {text}: speech to text (with a
+//                                            `transcribe` engine), in that language or the one detected; the
+//                                            audio is never kept
 //   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step (and the
 //          <prefix>strings.ts, panel/*.ts   modules it imports: its words, its parts)
 //   POST   <prefix>sessions                 {agent, context?, settings?, about?} → {id, agent, settings}: a new
@@ -56,7 +57,7 @@ import {
   type Setup,
 } from "./agent.ts";
 import { AnswerRecord, ChatStore, replay, type About, type Store, type StoredChat } from "./store.ts";
-import type { Transcribe } from "./whisper.ts";
+import type { Transcribe } from "./speech.ts";
 
 export type ChatServerOptions = {
   /** The agents offered, in the order shown (src/agents.ts: claude(), codex(), opencode()). */
@@ -82,10 +83,16 @@ export type ChatServerOptions = {
    */
   store?: string | Store;
   /**
-   * Speech to text for the panel's microphone (./whisper.ts: a local Whisper). Without it, no microphone.
+   * Speech to text for the panel's microphone (./speech.ts: transcribe.cpp, on this computer). Without it, no
+   * microphone.
    * Stopped on close if it has a close().
    */
   transcribe?: Transcribe & { close?: () => void };
+  /**
+   * The languages the panel offers to pick for dictation (codes: "ar", "en"), beside "Auto" (detected). A
+   * pick reaches the engine as its `language`; an engine may send those to a model of their own.
+   */
+  dictationLanguages?: string[];
 };
 
 /** Images sent with one message, at most, and the size of each (base64 characters: about 10 MB). */
@@ -305,7 +312,11 @@ export function chatServer(options: ChatServerOptions): ChatServer {
         available: isAbsolute(spec.command),
       }));
       return Response.json(
-        { agents: list, transcribe: Boolean(options.transcribe) },
+        {
+          agents: list,
+          transcribe: Boolean(options.transcribe),
+          languages: options.transcribe ? (options.dictationLanguages ?? []) : [],
+        },
         { headers: { "cache-control": "no-store" } },
       );
     }
@@ -320,7 +331,12 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (audio === null) return failure(413, `${MAX_AUDIO / 1024 / 1024} MB of audio at most`);
       if (audio.length === 0) return failure(400, "no audio");
       try {
-        const text = await options.transcribe(audio, type);
+        const language = url.searchParams.get("language");
+        const text = await options.transcribe(
+          audio,
+          type,
+          language && /^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/.test(language) ? { language } : {},
+        );
         return Response.json({ text }, { headers: { "cache-control": "no-store" } });
       } catch (error) {
         return failure(502, (error as Error).message);

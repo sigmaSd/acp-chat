@@ -21,7 +21,13 @@ export default defineConfig({
   },
   staged: { "*": "vp check --fix" },
   pack: {
-    entry: { index: "src/index.ts", tools: "src/tools.ts", element: "src/element.ts" },
+    // speech-worker: the speech engine's own process (speech.ts forks it from beside itself)
+    entry: {
+      index: "src/index.ts",
+      tools: "src/tools.ts",
+      element: "src/element.ts",
+      "speech-worker": "src/speech-worker.ts",
+    },
     outDir: "dist",
     format: "esm",
     platform: "node",

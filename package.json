@@ -51,6 +51,9 @@
   "scripts": {
     "prepack": "vp pack"
   },
+  "dependencies": {
+    "transcribe-cpp": "^0.5.1"
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "happy-dom": "^21.0.4",

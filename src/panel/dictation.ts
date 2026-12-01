@@ -9,9 +9,14 @@ import type { Say } from "./types.ts";
 /** A dictation's longest: a message, not a lecture (and the server takes 10 MB at most). */
 const MAX_RECORDING_S = 120;
 
+/** The dictation language last picked ("" for Auto). */
+const DICTATION_KEY = "acp-chat-dictation-language";
+
 /** What dictation needs from the panel. */
 export type DictationHost = {
   root: ShadowRoot;
+  /** The page's language, to name the dictation languages in it. */
+  lang(): string | undefined;
   input: HTMLTextAreaElement;
   say: Say;
   note(text: string): void;
@@ -36,10 +41,50 @@ export class Dictation {
     cancelled: boolean;
   } | null = null;
 
-  /** Shows the microphone (the server writes speech down) and listens to it. */
-  offer(): void {
+  /**
+   * Shows the microphone (the server writes speech down) and listens to it; with `languages`, a choice of
+   * them beside it, with Auto (the engine tells which).
+   */
+  offer(languages: string[] = []): void {
     const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
     mic.hidden = false;
+    if (languages.length > 0) {
+      // Auto (detected), or a language to tell the engine: each named in the page's own language
+      const choice = this.#host.root.querySelector<HTMLSelectElement>(".mic-language")!;
+      const page = this.#host.lang() || navigator.language;
+      let names: Intl.DisplayNames | null = null;
+      try {
+        names = new Intl.DisplayNames([page], { type: "language" });
+      } catch {
+        // no names for this locale: the codes then
+      }
+      const option = (label: string, value: string) => {
+        const entry = document.createElement("option");
+        entry.value = value;
+        entry.textContent = label;
+        return entry;
+      };
+      choice.append(
+        option(this.#host.say("dictateAuto"), ""),
+        ...languages.map((code) => option(names?.of(code) ?? code, code)),
+      );
+      try {
+        const kept = localStorage.getItem(DICTATION_KEY) ?? "";
+        if (languages.includes(kept)) choice.value = kept;
+      } catch {
+        // storage off: Auto
+      }
+      choice.title = this.#host.say("dictateLanguage");
+      choice.setAttribute("aria-label", choice.title);
+      choice.addEventListener("change", () => {
+        try {
+          localStorage.setItem(DICTATION_KEY, choice.value);
+        } catch {
+          // storage off: for this page only
+        }
+      });
+      choice.parentElement!.hidden = false;
+    }
     this.#drawMicrophone();
     mic.addEventListener("click", () => {
       if (mic.classList.contains("working")) return;
@@ -152,7 +197,9 @@ export class Dictation {
     }
     this.#drawMicrophone("working");
     try {
-      const response = await fetch(this.#host.url("transcribe"), {
+      const language = this.#host.root.querySelector<HTMLSelectElement>(".mic-language")!.value;
+      const path = `transcribe${language ? `?language=${encodeURIComponent(language)}` : ""}`;
+      const response = await fetch(this.#host.url(path), {
         method: "POST",
         headers: { "content-type": type },
         body: new Blob(chunks, { type }),

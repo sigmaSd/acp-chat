@@ -185,6 +185,7 @@ export class AcpChat extends HTMLElement {
     <div class="row">
       <button type="button" class="pill" aria-haspopup="true" aria-expanded="false"><span class="pill-text"></span></button>
       <span class="grow"></span>
+      <span class="mic-choice" hidden><select class="mic-language" part="mic-language"></select></span>
       <button type="button" class="icon mic" part="mic" hidden></button>
       <button type="submit" class="send"></button>
     </div>
@@ -238,6 +239,7 @@ export class AcpChat extends HTMLElement {
     });
     this.#dictation = new Dictation({
       root,
+      lang: () => this.#lang,
       input: this.#input,
       say: this.#say,
       note: (text) => this.#note(text),
@@ -881,13 +883,14 @@ export class AcpChat extends HTMLElement {
 
   async #loadAgents(): Promise<void> {
     try {
-      const { agents, transcribe } = (await this.#call("GET", "agents")) as {
+      const { agents, transcribe, languages } = (await this.#call("GET", "agents")) as {
         agents: AgentInfo[];
         transcribe?: boolean;
+        languages?: string[];
       };
       // speech to text, when the server has an engine and the browser lets the page record
       if (transcribe && typeof MediaRecorder !== "undefined" && navigator.mediaDevices)
-        this.#dictation.offer();
+        this.#dictation.offer(languages ?? []);
       let saved: string | null = null;
       try {
         saved = localStorage.getItem(AGENT_KEY);

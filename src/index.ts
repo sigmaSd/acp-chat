@@ -36,5 +36,5 @@ export type {
   StoredTool,
 } from "./store.ts";
 export type { AgentInfo, ChatServer, ChatServerOptions, WireEvent } from "./server.ts";
-export { whisper } from "./whisper.ts";
-export type { Transcribe, Whisper, WhisperOptions } from "./whisper.ts";
+export { speech } from "./speech.ts";
+export type { Speech, SpeechOptions, Transcribe } from "./speech.ts";
