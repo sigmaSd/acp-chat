@@ -1,0 +1,39 @@
+# pnpm's settings for this project (supply-chain safety):
+# - a version published less than 3 days ago is not installed (time for a bad release to be caught);
+# - no dependency here runs an install script.
+minimumReleaseAge: 4320
+
+# Vite+ bundles Vite and Vitest: packages asking for them get those same copies (vp toolchain lists them)
+overrides:
+  vite@*: "catalog:"
+  vitest@*: "catalog:"
+catalog:
+  # vite-plus 1.8.0 (2026-11-24) bundles Vite 8.3.8001 and Vitest 5.1.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  vite-plus: 1.8.0
+  vitest: 5.1.1
+peerDependencyRules:
+  allowAny:
+    - vite
+  allowedVersions:
+    vite: "*"
+minimumReleaseAgeExclude:
+  - vite-plus
+  - "@voidzero-dev/*"
+  - oxlint
+  - "@oxlint/*"
+  - oxlint-tsgolint
+  - "@oxlint-tsgolint/*"
+  - oxfmt
+  - "@oxfmt/*"
+  - vitest
+  - "@vitest/*"
+
+# `vp update --latest` takes every package to its latest major — except these: @types/node describes the Node
+# that runs the code, and Vite+ and the Vite and Vitest it bundles move together with `vp migrate`.
+updateConfig:
+  ignoreDependencies:
+    - "@types/node"
+    - vite-plus
+    - vite
+    - vitest

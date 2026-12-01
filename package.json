@@ -1,0 +1,22 @@
+{
+  "name": "acp-chat",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Chat with any ACP agent (Claude, Codex, opencode) from a Node app, locked down to the app's own read-only tools.",
+  "license": "GPL-3.0-or-later",
+  "author": "sigma",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tools": "./src/tools.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=24.11"
+  },
+  "packageManager": "pnpm@12.23.0"
+}
