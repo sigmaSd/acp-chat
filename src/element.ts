@@ -1572,7 +1572,7 @@ function anchor(href: string, label: string, attributes = ""): string | null {
 }
 
 /** Letters of the right-to-left scripts: Hebrew, Arabic, Syriac, Thaana, N'Ko… and their presentation forms. */
-const RTL = String.raw`֐-ࣿיִ-﷿ﹰ-﻿`;
+const RTL = String.raw`\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF`;
 const RTL_RUN = new RegExp(`[${RTL}](?:[${RTL}\\s\\u200C\\u200D]*[${RTL}])?`, "g");
 
 function inline(
@@ -1584,12 +1584,12 @@ function inline(
   const codes: string[] = [];
   let html = escape(line).replace(/`([^`]+)`/g, (_, code: string) => {
     codes.push(`<code>${code}</code>`);
-    return `${codes.length - 1}`;
+    return `\uE000${codes.length - 1}\uE000`;
   });
   const links: string[] = [];
   const keep = (anchor: string) => {
     links.push(anchor);
-    return `${links.length - 1}`;
+    return `\uE001${links.length - 1}\uE001`;
   };
   html = html
     // already escaped: the href's & is &amp; as it should be
@@ -1634,8 +1634,8 @@ function inline(
   html = html
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
-    .replace(/(\d+)/g, (_, n: string) => links[Number(n)]!)
-    .replace(/(\d+)/g, (_, n: string) => codes[Number(n)]!);
+    .replace(/\uE001(\d+)\uE001/g, (_, n: string) => links[Number(n)]!)
+    .replace(/\uE000(\d+)\uE000/g, (_, n: string) => codes[Number(n)]!);
   // right-to-left runs, in the text between tags
   return html
     .split(/(<[^>]*>)/)
