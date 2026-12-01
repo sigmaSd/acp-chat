@@ -48,6 +48,18 @@ const STYLE = `
 .user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
+.copy { display: inline-flex; align-items: center; justify-content: center; color: var(--_muted); background: none;
+  border: 0; padding: .25rem; border-radius: 6px; cursor: pointer; }
+.copy svg { width: 15px; height: 15px; }
+.copy.failed { color: var(--_error); }
+.copy:hover { color: var(--chat-text, CanvasText); background: var(--_surface); }
+.copy.mine { align-self: flex-end; margin-top: -.85rem; }
+.agent > .copy { margin: .25rem 0 0 -.3rem; }
+/* with a mouse: shown on the message it copies; on a touch screen, always */
+@media (hover: hover) {
+  .copy { opacity: 0; transition: opacity .15s; }
+  .user:hover + .copy, .agent:hover > .copy, .copy:hover, .copy:focus-visible, .copy.done { opacity: 1; }
+}
 .agent > .text > :first-child { margin-top: 0; }
 .agent > .text > :last-child { margin-bottom: 0; }
 .agent p, .agent ul, .agent ol, .agent pre { margin: .55em 0; }
@@ -298,6 +310,7 @@ export class AcpChat extends HTMLElement {
     this.#input.value = "";
     this.#hint.hidden = true;
     this.#add("div", "user").textContent = text;
+    this.#keepScrolled(() => this.#log.append(this.#copyButton(() => text, true)));
     const bubble = this.#add("div", "agent");
     const tools = bubble.appendChild(document.createElement("ul"));
     tools.className = "tools";
@@ -386,6 +399,7 @@ export class AcpChat extends HTMLElement {
     } finally {
       thinking.remove();
       if (!written && !tools.childElementCount) body.remove();
+      if (written) bubble.append(this.#copyButton(() => written));
       if (this.#answering === answering) {
         this.#answering = null;
         this.#busy(false);
@@ -770,6 +784,7 @@ export class AcpChat extends HTMLElement {
   #showStored(message: StoredChat["messages"][number]): void {
     if (message.role === "user") {
       this.#add("div", "user").textContent = message.text;
+      this.#log.append(this.#copyButton(() => message.text, true));
       return;
     }
     const bubble = this.#add("div", "agent");
@@ -788,6 +803,7 @@ export class AcpChat extends HTMLElement {
       const body = bubble.appendChild(document.createElement("div"));
       body.className = "text";
       body.innerHTML = markdown(message.text, this.cite);
+      bubble.append(this.#copyButton(() => message.text));
     }
     if (message.stopped)
       this.#note(message.stopped === "cancelled" ? "Stopped." : `Ended: ${message.stopped}`, bubble);
@@ -834,6 +850,45 @@ export class AcpChat extends HTMLElement {
     if (busy) this.#closeModels();
   }
 
+  /** "Copy", for a message: its text as written (an answer's Markdown as the agent wrote it). */
+  #copyButton(text: () => string, mine = false): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = mine ? "copy mine" : "copy";
+    const label = mine ? "Copy your message" : "Copy this answer";
+    const show = (icon: string, title: string) => {
+      button.innerHTML = icon;
+      button.title = title;
+      button.setAttribute("aria-label", title);
+    };
+    show(COPY_ICON, label);
+    button.addEventListener("click", async () => {
+      let copied = true;
+      try {
+        await navigator.clipboard.writeText(text());
+      } catch {
+        // the clipboard API refused (not a secure page, or the browser's policy): the old way, from the page
+        // itself (a selection inside the shadow DOM isn't always copied)
+        const field = document.createElement("textarea");
+        field.value = text();
+        field.setAttribute("readonly", "");
+        field.style.cssText = "position: fixed; top: 0; left: 0; opacity: 0;";
+        document.body.append(field);
+        field.select();
+        copied = document.execCommand("copy");
+        field.remove();
+      }
+      show(copied ? CHECK_ICON : FAILED_ICON, copied ? "Copied" : "Couldn't copy");
+      button.classList.add("done");
+      button.classList.toggle("failed", !copied);
+      setTimeout(() => {
+        show(COPY_ICON, label);
+        button.classList.remove("done", "failed");
+      }, 1500);
+    });
+    return button;
+  }
+
   #add(tag: string, className: string): HTMLElement {
     const element = document.createElement(tag);
     element.className = className;
@@ -873,6 +928,15 @@ export class AcpChat extends HTMLElement {
 }
 
 const STATUS: Record<string, string> = { pending: "…", in_progress: "…", completed: "✓", failed: "✗" };
+
+// The copy button's icons: two sheets (copy), a check (copied), a cross (couldn't).
+const ICON = (paths: string) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const COPY_ICON = ICON(
+  '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+);
+const CHECK_ICON = ICON('<path d="M20 6 9 17l-5-5"/>');
+const FAILED_ICON = ICON('<path d="M18 6 6 18M6 6l12 12"/>');
 
 /** When a chat was last used: "16:20" today, "yesterday 16:20", else "29 Nov". */
 function when(time: number): string {
