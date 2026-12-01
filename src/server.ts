@@ -14,6 +14,8 @@
 //   DELETE <prefix>sessions/<id>            forgets the conversation here (a saved one stays saved)
 //   GET    <prefix>chats[?about=key]        the saved chats, the latest first (with a `store`)
 //   GET    <prefix>chats/<id>               one, whole (and whether it's answering right now)
+//   PATCH  <prefix>chats/<id>               {name?, pinned?}: rename it (null: its first question again), pin it
+//   POST   <prefix>chats/order              {ids}: the pinned chats' order
 //   DELETE <prefix>chats/<id>               deletes it
 //
 // With a `store` (a folder), every conversation is saved as it goes (src/store.ts), and one asked for after
@@ -162,6 +164,23 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     conversations.delete(id);
   }
 
+  /**
+   * Changes a saved chat's name or pin: in the conversation open here too (its next save would put the old
+   * one back otherwise), without moving it up the list as a new message would. `edit` says if it changed.
+   */
+  function change(id: string, edit: (chat: StoredChat) => boolean): boolean {
+    if (!store) return false;
+    const chat = conversations.get(id)?.chat ?? store.get(id);
+    // a chat nothing was asked in has no file, and gets none
+    if (!chat || chat.messages.length === 0 || !edit(chat)) return false;
+    try {
+      store.save(chat);
+    } catch (error) {
+      options.log?.(`chat ${chat.id} not saved: ${(error as Error).message}`);
+    }
+    return true;
+  }
+
   function save(chat: StoredChat): void {
     // a chat nothing was asked in isn't worth a file
     if (!store || chat.messages.length === 0) return;
@@ -243,6 +262,19 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       });
     }
 
+    if (path === "chats/order") {
+      if (!store) return failure(404, "chats aren't saved here");
+      if (method !== "POST") return failure(405, "POST");
+      if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+        return failure(415, "send JSON");
+      const body = await json<{ ids?: unknown }>(request);
+      if (!Array.isArray(body?.ids)) return failure(400, "no ids");
+      body.ids.forEach((id, place) => {
+        if (typeof id === "string")
+          change(id, (chat) => chat.pinned !== undefined && ((chat.pinned = place), true));
+      });
+      return new Response(null, { status: 204 });
+    }
     const saved = /^chats(?:\/([0-9a-f-]{36}))?$/.exec(path);
     if (saved) {
       if (!store) return failure(404, "chats aren't saved here");
@@ -250,7 +282,34 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (!id) {
         if (method !== "GET") return failure(405, "GET");
         const about = url.searchParams.get("about") ?? undefined;
-        return Response.json({ chats: store.list(about) }, { headers: { "cache-control": "no-store" } });
+        const chats = store
+          .list(about)
+          .map((chat) => ({ ...chat, answering: conversations.get(chat.id)?.busy ?? false }));
+        return Response.json({ chats }, { headers: { "cache-control": "no-store" } });
+      }
+      if (method === "PATCH") {
+        if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+          return failure(415, "send JSON");
+        const body = await json<{ name?: unknown; pinned?: unknown }>(request);
+        const changed = change(id, (chat) => {
+          if (body && "name" in body) {
+            const name = typeof body.name === "string" ? body.name.trim().slice(0, 200) : "";
+            if (name) chat.name = name;
+            else delete chat.name;
+          }
+          if (typeof body?.pinned === "boolean") {
+            if (!body.pinned) delete chat.pinned;
+            else if (chat.pinned === undefined) {
+              // at the end of the pinned ones
+              const places = store
+                .list()
+                .flatMap((other) => (other.pinned !== undefined ? [other.pinned] : []));
+              chat.pinned = places.length > 0 ? Math.max(...places) + 1 : 0;
+            }
+          }
+          return true;
+        });
+        return changed ? new Response(null, { status: 204 }) : failure(404, "no such chat");
       }
       if (method === "GET") {
         const chat = store.get(id);
@@ -266,7 +325,7 @@ export function chatServer(options: ChatServerOptions): ChatServer {
         store.delete(id);
         return new Response(null, { status: 204 });
       }
-      return failure(405, "GET or DELETE");
+      return failure(405, "GET, PATCH or DELETE");
     }
 
     const route = /^sessions(?:\/([0-9a-f-]{36})(?:\/(messages|cancel|settings|open))?)?$/.exec(path);

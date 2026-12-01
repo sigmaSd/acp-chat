@@ -127,11 +127,41 @@ textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, trans
   cursor: pointer; }
 .history:hover { border-color: var(--_muted); }
 .past { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; }
-.past-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
-.past-head button { font: inherit; font-size: .8rem; color: inherit; background: none; border: 1px solid var(--_line);
-  border-radius: 8px; padding: .2rem .6rem; cursor: pointer; }
+.past-head { display: flex; align-items: center; gap: .35rem; margin-bottom: .6rem; }
+.icon { display: inline-flex; align-items: center; justify-content: center; color: var(--_muted); background: none;
+  border: 0; border-radius: 7px; padding: .3rem; cursor: pointer; }
+.icon svg { width: 16px; height: 16px; }
+.icon:hover { color: var(--chat-text, CanvasText); background: var(--_surface); }
 .past ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
-.past li { display: flex; align-items: stretch; gap: .3rem; }
+.past li { position: relative; display: flex; align-items: stretch; gap: .2rem; }
+.past .group { margin: .8rem 0 .35rem; font-size: .72rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+  color: var(--_muted); }
+.past .group:first-of-type { margin-top: .2rem; }
+.past .top { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.past .spinner { flex: none; width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--_line);
+  border-top-color: var(--_accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .past .spinner { animation-duration: 3s; } }
+.past .more { align-self: center; opacity: .55; }
+.past li:hover .more, .past li:focus-within .more, .past .more[aria-expanded="true"] { opacity: 1; }
+.past .rename { font: inherit; font-size: .9rem; color: inherit; min-width: 0; flex: 1; padding: .1rem .3rem;
+  background: var(--chat-bg, Canvas); border: 1px solid var(--_accent); border-radius: 6px; }
+.past .menu { position: absolute; right: 0; top: calc(100% - .2rem); z-index: 2; min-width: 11rem; display: flex;
+  flex-direction: column; padding: .3rem; background: var(--chat-bg, Canvas); border: 1px solid var(--_line);
+  border-radius: 10px; box-shadow: 0 10px 28px rgb(0 0 0 / .22); }
+.past .menu button { display: flex; justify-content: space-between; gap: 1rem; font: inherit; font-size: .85rem;
+  color: inherit; text-align: left; background: none; border: 0; border-radius: 7px; padding: .35rem .55rem;
+  cursor: pointer; }
+.past .menu button:hover, .past .menu button:focus-visible { background: var(--_surface); outline: none; }
+.past .menu kbd { font: inherit; font-size: .75rem; color: var(--_muted); }
+.past .menu .danger { color: var(--_error); }
+.past .menu hr { border: 0; border-top: 1px solid var(--_line); margin: .25rem 0; width: 100%; }
+.past li.dragging { opacity: .45; }
+.past li.drop-before::before, .past li.drop-after::after { content: ""; position: absolute; left: 0; right: 0;
+  height: 2px; background: var(--_accent); border-radius: 1px; }
+.past li.drop-before::before { top: -.25rem; }
+.past li.drop-after::after { bottom: -.25rem; }
+.past li[data-sure="1"] .open { border-color: var(--_error); }
 .past .open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1rem; text-align: left; font: inherit;
   color: inherit; padding: .45rem .65rem; background: var(--_surface); border: 1px solid var(--_line);
   border-radius: 10px; cursor: pointer; }
@@ -139,9 +169,6 @@ textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, trans
 .past li.current .open { border-color: var(--_accent); }
 .past .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; }
 .past .meta { font-size: .74rem; color: var(--_muted); }
-.past .delete { font: inherit; font-size: .74rem; color: var(--_muted); background: none; border: 0; cursor: pointer;
-  padding: 0 .4rem; }
-.past .delete:hover, .past .delete[data-sure="1"] { color: var(--_error); }
 .settings { display: contents; }
 .settings.waiting .setting { opacity: .55; }
 .setting { display: inline-flex; align-items: center; gap: .3rem; font-size: .75rem; color: var(--_muted); }
@@ -183,6 +210,10 @@ export class AcpChat extends HTMLElement {
   /** The saved chats, shown in place of the conversation. */
   #past: HTMLElement;
   #answering: AbortController | null = null;
+  /** The server saves chats (it has a History). */
+  #saving = false;
+  /** The next refresh of the History's spinners. */
+  #historyTimer: ReturnType<typeof setTimeout> | undefined;
   #loaded = false;
   #agentsLoaded: Promise<void> = Promise.resolve();
 
@@ -213,6 +244,9 @@ export class AcpChat extends HTMLElement {
     this.#settings = root.querySelector(".settings")!;
     this.#models = root.querySelector(".models")!;
     this.#past = root.querySelector(".past")!;
+    this.#past.addEventListener("click", (event) => {
+      if (!(event.target as Element).closest(".menu, .more")) this.#closeMenus();
+    });
     root.querySelector(".history")!.addEventListener("click", () => {
       if (this.#past.hidden) void this.showHistory();
       else this.#hideHistory();
@@ -277,8 +311,7 @@ export class AcpChat extends HTMLElement {
    * given. `about` names what it's about, to find it again (reopen) and to show in the history.
    */
   start(context = "", question?: string, about?: About): void {
-    this.stop();
-    if (this.#session) void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
+    this.#leave();
     this.#session = null;
     this.#generation++;
     this.#startedWith = context;
@@ -638,6 +671,21 @@ export class AcpChat extends HTMLElement {
     }
   }
 
+  /**
+   * Away from the chat shown (a new chat, another one opened). An answer still coming goes on, out of
+   * sight, and is saved with its chat when it's done: the conversation stays open on the server (asking it
+   * to forget it would stop the answer). Where chats aren't saved, nobody would see it: it's stopped.
+   */
+  #leave(): void {
+    if (this.#answering && this.#saving) {
+      this.#answering = null;
+      this.#busy(false);
+      return;
+    }
+    this.stop();
+    if (this.#session) void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
+  }
+
   /** The latest saved chat about `key`, opened; false when there's none (or no saved chats here). */
   async reopen(key: string): Promise<boolean> {
     try {
@@ -663,14 +711,7 @@ export class AcpChat extends HTMLElement {
       chat: StoredChat;
       answering: boolean;
     };
-    if (this.#answering) {
-      // An answer still coming: it goes on, out of sight, and is saved with its chat when it's done (the
-      // conversation stays open on the server; asking it to forget it would stop the answer).
-      this.#answering = null;
-      this.#busy(false);
-    } else if (this.#session) {
-      void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
-    }
+    this.#leave();
     const generation = ++this.#generation;
     this.#hideHistory();
     this.#startedWith = chat.context;
@@ -706,7 +747,11 @@ export class AcpChat extends HTMLElement {
     })();
   }
 
-  /** The saved chats, latest first, in place of the conversation: open one, or delete it. */
+  /**
+   * The saved chats, in place of the conversation, as in Claude's own app: the pinned ones first (drag
+   * to reorder), then the latest; a spinner on those still answering; each with a "⋯" menu (rename, pin,
+   * move, delete). On a row, R renames, P pins, D deletes (twice), ↑ ↓ move between rows, Esc goes back.
+   */
   async showHistory(): Promise<void> {
     let chats: ChatSummary[];
     try {
@@ -715,71 +760,282 @@ export class AcpChat extends HTMLElement {
       this.#note(`No history: ${(error as Error).message}`);
       return;
     }
+    this.#drawHistory(chats);
+    this.#log.hidden = true;
+    // the message box and menus belong to the chat: away while the list is shown (Back brings them back)
+    this.shadowRoot!.querySelector("form")!.hidden = true;
+    this.#past.hidden = false;
+    (
+      this.#past.querySelector<HTMLElement>("li .open") ?? this.#past.querySelector<HTMLElement>(".icon")
+    )?.focus();
+  }
+
+  /** The list again from the server, keeping the focus on the same chat. */
+  async #refreshHistory(): Promise<void> {
+    if (this.#past.hidden) return;
+    const focused = (this.shadowRoot!.activeElement as HTMLElement | null)?.closest("li")?.dataset.id;
+    try {
+      const { chats } = (await this.#call("GET", "chats")) as { chats: ChatSummary[] };
+      if (this.#past.hidden) return;
+      this.#drawHistory(chats);
+      if (focused) this.#past.querySelector<HTMLElement>(`li[data-id="${focused}"] .open`)?.focus();
+    } catch {
+      // the server went away: the list stays as it was
+    }
+  }
+
+  #drawHistory(chats: ChatSummary[]): void {
     const past = this.#past;
+    clearTimeout(this.#historyTimer);
     past.replaceChildren();
     const head = past.appendChild(document.createElement("div"));
     head.className = "past-head";
-    head.append(Object.assign(document.createElement("strong"), { textContent: "Earlier chats" }));
-    const back = head.appendChild(
-      Object.assign(document.createElement("button"), { type: "button", textContent: "Back" }),
-    );
+    const back = head.appendChild(iconButton(BACK_ICON, "Back to the chat"));
     back.addEventListener("click", () => this.#hideHistory());
+    head.append(Object.assign(document.createElement("strong"), { textContent: "Earlier chats" }));
     if (chats.length === 0) {
       past.append(
         Object.assign(document.createElement("p"), { className: "hint", textContent: "No saved chats yet." }),
       );
+      return;
     }
-    const list = past.appendChild(document.createElement("ul"));
-    for (const summary of chats) {
-      const item = list.appendChild(document.createElement("li"));
-      if (summary.id === this.#session) item.className = "current";
-      const open = item.appendChild(document.createElement("button"));
-      open.type = "button";
-      open.className = "open";
-      open.append(
-        Object.assign(document.createElement("span"), { className: "title", textContent: summary.title }),
+    const pinned = chats.filter((chat) => chat.pinned !== undefined);
+    const recent = chats.filter((chat) => chat.pinned === undefined);
+    const group = (label: string, list: ChatSummary[], movable: boolean) => {
+      if (list.length === 0) return;
+      if (pinned.length > 0)
+        past.append(Object.assign(document.createElement("p"), { className: "group", textContent: label }));
+      const ul = past.appendChild(document.createElement("ul"));
+      if (movable) ul.className = "pinned";
+      list.forEach((chat, index) => ul.append(this.#historyRow(chat, movable, index, list)));
+    };
+    group("Pinned", pinned, true);
+    group("Recent", recent, false);
+    // the spinners follow the chats still answering
+    if (chats.some((chat) => chat.answering)) {
+      this.#historyTimer = setTimeout(() => {
+        if (!past.querySelector("input, .menu")) void this.#refreshHistory();
+        else this.#historyTimer = setTimeout(() => void this.#refreshHistory(), 2000);
+      }, 2000);
+    }
+  }
+
+  #historyRow(summary: ChatSummary, movable: boolean, index: number, list: ChatSummary[]): HTMLLIElement {
+    const item = document.createElement("li");
+    item.dataset.id = summary.id;
+    if (summary.id === this.#session) item.classList.add("current");
+    const open = item.appendChild(document.createElement("button"));
+    open.type = "button";
+    open.className = "open";
+    const top = open.appendChild(document.createElement("span"));
+    top.className = "top";
+    if (summary.answering) {
+      top.append(
+        Object.assign(document.createElement("span"), { className: "spinner", title: "Still answering" }),
       );
-      const label = this.#picker.querySelector<HTMLOptionElement>(
-        `option[value="${CSS.escape(summary.agent)}"]`,
-      );
-      const meta = [
-        summary.about?.label,
-        label?.textContent?.replace(/ \(not installed\)$/, "") ?? summary.agent,
-        when(summary.updated),
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      open.append(Object.assign(document.createElement("span"), { className: "meta", textContent: meta }));
-      open.addEventListener(
-        "click",
-        () => void this.openChat(summary.id).catch((error: Error) => this.#note(error.message)),
-      );
-      const remove = item.appendChild(document.createElement("button"));
-      remove.type = "button";
-      remove.className = "delete";
-      remove.textContent = "Delete";
-      remove.title = "Delete this chat";
-      remove.addEventListener("click", () => {
-        // a second click deletes: it can't be undone
-        if (remove.dataset.sure !== "1") {
-          remove.dataset.sure = "1";
-          remove.textContent = "Delete for good?";
-          return;
-        }
-        void this.#call("DELETE", `chats/${summary.id}`).then(() => {
-          item.remove();
-          if (summary.id === this.#session)
-            this.start(this.#startedWith, undefined, this.#about ?? undefined);
-        });
+    }
+    top.append(
+      Object.assign(document.createElement("span"), { className: "title", textContent: summary.title }),
+    );
+    const label = this.#picker.querySelector<HTMLOptionElement>(
+      `option[value="${CSS.escape(summary.agent)}"]`,
+    );
+    const meta = [
+      summary.about?.label,
+      label?.textContent?.replace(/ \(not installed\)$/, "") ?? summary.agent,
+      when(summary.updated),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    open.append(Object.assign(document.createElement("span"), { className: "meta", textContent: meta }));
+    open.addEventListener(
+      "click",
+      () => void this.openChat(summary.id).catch((error: Error) => this.#note(error.message)),
+    );
+
+    const more = item.appendChild(iconButton(MORE_ICON, "More: rename, pin, delete"));
+    more.classList.add("more");
+    more.setAttribute("aria-haspopup", "menu");
+    more.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (item.querySelector(".menu")) this.#closeMenus();
+      else this.#rowMenu(item, summary, movable, index, list);
+    });
+
+    const actions = this.#rowActions(item, summary, movable, index, list);
+    item.addEventListener("keydown", (event) => {
+      if (event.target instanceof HTMLInputElement || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key === "r") actions.rename();
+      else if (key === "p") void actions.pin();
+      else if (key === "d") actions.remove();
+      else if (key === "arrowdown" || key === "arrowup") {
+        const rows = [...this.#past.querySelectorAll<HTMLElement>("li .open")];
+        rows[rows.indexOf(open) + (key === "arrowdown" ? 1 : -1)]?.focus();
+      } else if (key === "escape") this.#hideHistory();
+      else return;
+      event.preventDefault();
+    });
+
+    if (movable) {
+      // pinned: dragged into place
+      item.draggable = true;
+      item.addEventListener("dragstart", (event) => {
+        event.dataTransfer?.setData("text/plain", summary.id);
+        item.classList.add("dragging");
+      });
+      item.addEventListener("dragend", () => item.classList.remove("dragging"));
+      item.addEventListener("dragover", (event) => {
+        if (!this.#past.querySelector(".dragging")) return;
+        event.preventDefault();
+        const box = item.getBoundingClientRect();
+        item.classList.toggle("drop-before", event.clientY < box.top + box.height / 2);
+        item.classList.toggle("drop-after", event.clientY >= box.top + box.height / 2);
+      });
+      item.addEventListener("dragleave", () => item.classList.remove("drop-before", "drop-after"));
+      item.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const dragged = event.dataTransfer?.getData("text/plain");
+        const after = item.classList.contains("drop-after");
+        item.classList.remove("drop-before", "drop-after");
+        if (!dragged || dragged === summary.id) return;
+        const ids = list.map((chat) => chat.id).filter((id) => id !== dragged);
+        ids.splice(ids.indexOf(summary.id) + (after ? 1 : 0), 0, dragged);
+        void this.#order(ids);
       });
     }
-    // the message box and menus belong to the chat: away while the list is shown (Back brings them back)
-    this.#log.hidden = true;
-    this.shadowRoot!.querySelector("form")!.hidden = true;
-    past.hidden = false;
+    return item;
+  }
+
+  /** What a row can do, from its menu or its keys. */
+  #rowActions(
+    item: HTMLLIElement,
+    summary: ChatSummary,
+    movable: boolean,
+    index: number,
+    list: ChatSummary[],
+  ) {
+    const ids = list.map((chat) => chat.id);
+    return {
+      rename: () => {
+        this.#closeMenus();
+        const title = item.querySelector<HTMLElement>(".title")!;
+        const field = document.createElement("input");
+        field.className = "rename";
+        field.value = summary.title;
+        field.setAttribute("aria-label", "Name of this chat (empty: its first question)");
+        title.replaceWith(field);
+        field.focus();
+        field.select();
+        let done = false;
+        const finish = (save: boolean) => {
+          if (done) return;
+          done = true;
+          const name = field.value.trim();
+          if (!save || name === summary.title) {
+            field.replaceWith(title);
+            item.querySelector<HTMLElement>(".open")?.focus();
+            return;
+          }
+          void this.#call("PATCH", `chats/${summary.id}`, { name: name || null }).then(() =>
+            this.#refreshHistory(),
+          );
+        };
+        field.addEventListener("keydown", (event) => {
+          event.stopPropagation();
+          if (event.key === "Enter") finish(true);
+          else if (event.key === "Escape") finish(false);
+        });
+        field.addEventListener("click", (event) => event.stopPropagation());
+        field.addEventListener("blur", () => finish(true));
+      },
+      pin: async () => {
+        this.#closeMenus();
+        await this.#call("PATCH", `chats/${summary.id}`, { pinned: summary.pinned === undefined });
+        await this.#refreshHistory();
+      },
+      move: (by: number) => {
+        this.#closeMenus();
+        if (!movable || index + by < 0 || index + by >= ids.length) return;
+        ids.splice(index, 1);
+        ids.splice(index + by, 0, summary.id);
+        void this.#order(ids);
+      },
+      remove: () => {
+        // twice: it can't be undone (the first time arms it, for a few seconds)
+        if (item.dataset.sure !== "1") {
+          item.dataset.sure = "1";
+          const armed = item.querySelector<HTMLElement>(".menu .danger");
+          if (armed) armed.textContent = "Delete for good?";
+          else this.#note("Press D again to delete this chat for good.", this.#past);
+          setTimeout(() => delete item.dataset.sure, 4000);
+          return;
+        }
+        this.#closeMenus();
+        void this.#call("DELETE", `chats/${summary.id}`).then(() => {
+          if (summary.id === this.#session)
+            this.start(this.#startedWith, undefined, this.#about ?? undefined);
+          return this.#refreshHistory();
+        });
+      },
+    };
+  }
+
+  #rowMenu(
+    item: HTMLLIElement,
+    summary: ChatSummary,
+    movable: boolean,
+    index: number,
+    list: ChatSummary[],
+  ): void {
+    this.#closeMenus();
+    const actions = this.#rowActions(item, summary, movable, index, list);
+    item.querySelector(".more")?.setAttribute("aria-expanded", "true");
+    const menu = item.appendChild(document.createElement("div"));
+    menu.className = "menu";
+    menu.setAttribute("role", "menu");
+    const entry = (label: string, key: string, run: () => void, danger = false) => {
+      const button = menu.appendChild(document.createElement("button"));
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      if (danger) button.className = "danger";
+      button.append(label);
+      if (key) button.append(Object.assign(document.createElement("kbd"), { textContent: key }));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        run();
+      });
+      return button;
+    };
+    entry("Rename", "R", () => actions.rename());
+    entry(summary.pinned === undefined ? "Pin to top" : "Unpin", "P", () => void actions.pin());
+    if (movable && index > 0) entry("Move up", "", () => actions.move(-1));
+    if (movable && index < list.length - 1) entry("Move down", "", () => actions.move(1));
+    menu.append(document.createElement("hr"));
+    const remove = entry("Delete", "D", () => actions.remove(), true);
+    if (item.dataset.sure === "1") remove.firstChild!.textContent = "Delete for good?";
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        this.#closeMenus();
+        item.querySelector<HTMLElement>(".more")?.focus();
+      }
+    });
+    menu.querySelector("button")?.focus();
+  }
+
+  #closeMenus(): void {
+    for (const menu of this.#past.querySelectorAll(".menu")) menu.remove();
+    for (const more of this.#past.querySelectorAll(".more")) more.setAttribute("aria-expanded", "false");
+  }
+
+  async #order(ids: string[]): Promise<void> {
+    await this.#call("POST", "chats/order", { ids });
+    await this.#refreshHistory();
   }
 
   #hideHistory(): void {
+    clearTimeout(this.#historyTimer);
     this.#past.hidden = true;
     this.#past.replaceChildren();
     this.#log.hidden = false;
@@ -827,7 +1083,10 @@ export class AcpChat extends HTMLElement {
       }
       // History, when the server saves chats
       void this.#call("GET", "chats").then(
-        () => (this.shadowRoot!.querySelector<HTMLButtonElement>(".history")!.hidden = false),
+        () => {
+          this.#saving = true;
+          this.shadowRoot!.querySelector<HTMLButtonElement>(".history")!.hidden = false;
+        },
         () => {},
       );
       const usable = agents.filter((agent) => agent.available);
@@ -937,6 +1196,21 @@ const COPY_ICON = ICON(
   '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
 );
 const CHECK_ICON = ICON('<path d="M20 6 9 17l-5-5"/>');
+const BACK_ICON = ICON('<path d="M19 12H5M12 19l-7-7 7-7"/>');
+const MORE_ICON = ICON(
+  '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+);
+
+/** A button that's an icon, named for screen readers and in its tooltip. */
+function iconButton(icon: string, label: string): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "icon";
+  button.innerHTML = icon;
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  return button;
+}
 const FAILED_ICON = ICON('<path d="M18 6 6 18M6 6l12 12"/>');
 
 /** When a chat was last used: "16:20" today, "yesterday 16:20", else "29 Nov". */

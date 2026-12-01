@@ -366,3 +366,66 @@ test("answers: a note before a tool call is a step; the answer is the text after
   two.text("Second.", "b");
   expect(two.answer).toBe("First.\n\nSecond.");
 });
+
+test("store: chats can be renamed and pinned, pinned ones come first in their order, answering ones say so", async () => {
+  const { mkdtempSync, mkdirSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const cache = new URL("../node_modules/.cache/", import.meta.url).pathname;
+  mkdirSync(cache, { recursive: true });
+  const store = mkdtempSync(join(cache, "acp-chat-store-"));
+  const server = chatServer({ agents: [fake], cwd, setup, store });
+  const list = async () =>
+    (
+      (await (await server.handle(call("chats")))!.json()) as {
+        chats: { id: string; title: string; named: boolean; pinned?: number; answering: boolean }[];
+      }
+    ).chats;
+  const patch = (id: string, json: unknown) => server.handle(call(`chats/${id}`, { method: "PATCH", json }));
+  try {
+    const ids: string[] = [];
+    for (const text of ["first", "second", "third"]) {
+      const { id } = (await (await server.handle(call("sessions", { json: { agent: "fake" } })))!.json()) as {
+        id: string;
+      };
+      await events((await server.handle(call(`sessions/${id}/messages`, { json: { text } })))!);
+      ids.push(id);
+    }
+    const [a, b, c] = ids as [string, string, string];
+    expect((await list()).map((chat) => chat.title)).toEqual(["third", "second", "first"]);
+
+    expect((await patch(a, { name: "  My first  " }))!.status).toBe(204);
+    expect((await list()).find((chat) => chat.id === a)).toMatchObject({ title: "My first", named: true });
+    // still in its place: renaming isn't news
+    expect((await list()).map((chat) => chat.id)).toEqual([c, b, a]);
+
+    await patch(a, { pinned: true });
+    await patch(b, { pinned: true });
+    expect((await list()).map((chat) => [chat.id, chat.pinned])).toEqual([
+      [a, 0],
+      [b, 1],
+      [c, undefined],
+    ]);
+    await server.handle(call("chats/order", { json: { ids: [b, a] } }));
+    expect((await list()).map((chat) => chat.id)).toEqual([b, a, c]);
+
+    // a new message to the open conversation keeps its name and pin (they were changed in it too)
+    await events((await server.handle(call(`sessions/${a}/messages`, { json: { text: "more" } })))!);
+    expect((await list()).find((chat) => chat.id === a)).toMatchObject({ title: "My first", pinned: 1 });
+
+    await patch(a, { name: null, pinned: false });
+    expect((await list()).find((chat) => chat.id === a)).toMatchObject({ title: "first", named: false });
+    expect((await list())[0]!.id).toBe(b);
+
+    const waiting = events(
+      (await server.handle(call(`sessions/${c}/messages`, { json: { text: "wait" } })))!,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect((await list()).find((chat) => chat.id === c)!.answering).toBe(true);
+    await server.handle(call(`sessions/${c}/cancel`, { json: {} }));
+    await waiting;
+    expect((await patch("00000000-0000-0000-0000-000000000000", { name: "x" }))!.status).toBe(404);
+  } finally {
+    server.close();
+    rmSync(store, { recursive: true, force: true });
+  }
+});

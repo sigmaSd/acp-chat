@@ -49,6 +49,10 @@ export type StoredChat = {
   context: string;
   /** The model and effort used last, by kind ({model: "sonnet"}). */
   settings: Record<string, string>;
+  /** A name the user gave it (else it goes by its first question). */
+  name?: string;
+  /** Pinned: its place among the pinned chats, which come first. */
+  pinned?: number;
   created: number;
   updated: number;
   messages: StoredMessage[];
@@ -59,8 +63,13 @@ export type ChatSummary = {
   id: string;
   agent: string;
   about?: About;
-  /** Its first question. */
+  /** Its name, else its first question. */
   title: string;
+  /** Whether the user named it (the title is then its name). */
+  named: boolean;
+  pinned?: number;
+  /** Still answering (the server says, when it lists them). */
+  answering?: boolean;
   created: number;
   updated: number;
   messages: number;
@@ -93,7 +102,7 @@ export class ChatStore {
     }
   }
 
-  /** The saved chats, the latest first; only those about `about` when given. */
+  /** The saved chats: the pinned ones first, in their order, then the latest first; only those about `about` when given. */
   list(about?: string): ChatSummary[] {
     let names: string[];
     try {
@@ -110,13 +119,22 @@ export class ChatStore {
         id: chat.id,
         agent: chat.agent,
         ...(chat.about ? { about: chat.about } : {}),
-        title: first ? first.text.replace(/\s+/g, " ").slice(0, 120) : "(nothing asked)",
+        title: chat.name || (first ? first.text.replace(/\s+/g, " ").slice(0, 120) : "(nothing asked)"),
+        named: Boolean(chat.name),
+        ...(chat.pinned !== undefined ? { pinned: chat.pinned } : {}),
         created: chat.created,
         updated: chat.updated,
         messages: chat.messages.length,
       });
     }
-    return chats.sort((a, b) => b.updated - a.updated);
+    return chats.sort((a, b) => {
+      if (a.pinned !== undefined || b.pinned !== undefined) {
+        if (a.pinned === undefined) return 1;
+        if (b.pinned === undefined) return -1;
+        return a.pinned - b.pinned;
+      }
+      return b.updated - a.updated;
+    });
   }
 
   delete(id: string): void {
