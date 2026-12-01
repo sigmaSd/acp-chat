@@ -1,10 +1,12 @@
-// The words the <acp-chat> panel shows (element.ts), in English and French. The panel takes the language of
-// the page around it (the nearest `lang`: <html lang="fr">), and a page can change any of them through
+// The words the <acp-chat> panel shows (element.ts), in English, French and Arabic. The panel takes the
+// language of the page around it (the nearest `lang`: <html lang="fr">), and a page can change any of them through
 // `chat.strings = { send: "…" }`. `{name}` is filled in by the panel.
 
 export type Strings = typeof ENGLISH;
 
 export const ENGLISH = {
+  chat: "Chat",
+  settingsMenu: "Agent, model and effort",
   message: "Message",
   placeholder: "Ask… (Enter sends, Shift+Enter for a new line)",
   agent: "Agent",
@@ -78,6 +80,8 @@ export const ENGLISH = {
 };
 
 export const FRENCH: Strings = {
+  chat: "Discussion",
+  settingsMenu: "Agent, modèle et effort",
   message: "Message",
   placeholder: "Votre question… (Entrée envoie, Maj+Entrée pour aller à la ligne)",
   agent: "Agent",
@@ -150,9 +154,86 @@ export const FRENCH: Strings = {
   nothingAsked: "(rien demandé)",
 };
 
-/** The panel's words for a language ("fr", "fr-TN"…): French, else English. */
+export const ARABIC: Strings = {
+  chat: "المحادثة",
+  settingsMenu: "الوكيل والنموذج والجهد",
+  message: "رسالة",
+  placeholder: "اسأل… (Enter للإرسال، Shift+Enter لسطر جديد)",
+  agent: "الوكيل",
+  agentTitle: "الوكيل الذي يجيب",
+  history: "السجل",
+  historyTitle: "المحادثات السابقة",
+  newChat: "محادثة جديدة",
+  newChatTitle: "ابدأ من جديد",
+  send: "إرسال",
+  stop: "إيقاف",
+  hint: "اسأل عن أي شيء.",
+  thinking: "يفكر",
+  stillAnswering: "ما زال يجيب",
+  stopped: "توقف.",
+  ended: "انتهى: {reason}.",
+  model: "النموذج",
+  effort: "الجهد",
+  chooseAnother: "{value} (اختر غيره)",
+  couldntChange: "تعذر تغيير {setting}: {error}",
+  searchModels: "ابحث في {count} نموذجا",
+  searchModelsLabel: "ابحث في النماذج",
+  models: "النماذج",
+  freeOnly: "المجانية فقط",
+  free: "مجاني",
+  noModel: "لا نموذج مطابق.",
+  nowTalking: "تتحدث الآن مع {agent}.",
+  nowTalkingWith: "تتحدث الآن مع {agent}، ومعه المحادثة حتى الآن.",
+  couldntSwitch: "تعذر الانتقال إلى {agent}: {error}",
+  pickedUp: "استُؤنفت بالمحادثة حتى الآن: الوكيل لم يتذكرها.",
+  cantGoOn: "تعذر متابعة هذه المحادثة: {error}",
+  noHistory: "لا سجل: {error}",
+  back: "العودة إلى المحادثة",
+  earlierChats: "المحادثات السابقة",
+  noSavedChats: "لا محادثات محفوظة بعد.",
+  pinned: "مثبتة",
+  recent: "الأحدث",
+  more: "المزيد: إعادة تسمية، تثبيت، حذف",
+  renameLabel: "اسم هذه المحادثة (فارغ: سؤالها الأول)",
+  rename: "إعادة تسمية",
+  pin: "تثبيت في الأعلى",
+  unpin: "إلغاء التثبيت",
+  moveUp: "نقل إلى الأعلى",
+  moveDown: "نقل إلى الأسفل",
+  delete: "حذف",
+  deleteSure: "حذف نهائيا؟",
+  deleteAgain: "اضغط D مرة أخرى لحذف هذه المحادثة نهائيا.",
+  notInstalled: "{agent} (غير مثبت)",
+  noAgent: "لا وكيل مثبت.",
+  unavailable: "المحادثة غير متاحة: {error}",
+  copyMine: "انسخ رسالتك",
+  copyAnswer: "انسخ هذه الإجابة",
+  copied: "نُسخ",
+  couldntCopy: "تعذر النسخ",
+  yesterday: "أمس {time}",
+  refused: "✗ رُفض: {tool}",
+  aTool: "أداة",
+  asked: "السؤال",
+  answer: "الإجابة",
+  notYet: "(ليس بعد)",
+  moreCharacters: "… ({count} حرفا آخر)",
+  maximize: "تكبير المحادثة",
+  restore: "العودة إلى الحجم المعتاد",
+  dictate: "إملاء: تكلم، ثم اضغط مرة أخرى (Esc للإلغاء)",
+  dictateStop: "توقف، واكتبه في المربع",
+  transcribing: "جار الكتابة…",
+  noMicrophone: "لا ميكروفون: {error}",
+  needsSecurePage: "يحتاج الميكروفون صفحة آمنة (https، أو عنوان هذا الحاسوب نفسه).",
+  couldntTranscribe: "تعذرت الكتابة: {error}",
+  images: "{count} صورة",
+  nothingAsked: "(لا سؤال)",
+};
+
+/** The panel's words for a language ("fr", "ar-TN"…): French or Arabic, else English. */
 export function stringsFor(lang: string): Strings {
-  return /^fr\b/i.test(lang) ? FRENCH : ENGLISH;
+  if (/^fr\b/i.test(lang)) return FRENCH;
+  if (/^ar\b/i.test(lang)) return ARABIC;
+  return ENGLISH;
 }
 
 /** A string with its `{name}`s filled in. */

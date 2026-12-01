@@ -84,6 +84,11 @@ A page the user moves around in can say more, as it goes:
   from the history), each right-to-left passage is checked against what that answer's tools returned, and the
   verdict shows beside it (✓ or ⚠ and the note). A model may retype a quote instead of copying it; this is
   where the page catches it.
+- The panel: a header (its title, `heading="…"`, else "Chat"; History, New chat, and Maximise when offered),
+  the conversation, and a composer card: the message, then one pill with the agent, model and effort
+  ("Codex · 6.2 Sol · High", opening their menus), the microphone and a round Send.
+- Its words follow the page's language (`<html lang>`): English, French or Arabic (src/strings.ts); a
+  right-to-left page turns the panel around.
 - `<acp-chat maximizable>`: a button to make the chat bigger. It sets `maximized` (an attribute and a property)
   and fires a `maximize` event (`detail`: the new state); what bigger means is the page's to decide. Hide it
   where it makes no sense with `acp-chat::part(maximize) { display: none }`.

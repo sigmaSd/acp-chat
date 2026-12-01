@@ -201,14 +201,31 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
 @keyframes pulse { 50% { opacity: .2; } }
 .note { margin: .4rem 0 0; font-size: .78rem; color: var(--_muted); }
 .error { margin: .4rem 0 0; font-size: .85rem; color: var(--_error); }
-form { position: relative; display: flex; flex-direction: column; gap: .45rem; padding: .6rem;
-  border-top: 1px solid var(--_line); }
+.head { display: flex; align-items: center; gap: .15rem; padding: .45rem .6rem .45rem .9rem;
+  border-bottom: 1px solid var(--_line); }
+.head .title { flex: 1; font-weight: 600; font-size: .95rem; }
+form { position: relative; display: flex; flex-direction: column; padding: .2rem .6rem .6rem; }
+/* the composer: the message, then the settings pill, the microphone and Send, in one card */
+.card { display: flex; flex-direction: column; gap: .25rem; padding: .35rem .4rem .4rem; border: 1px solid var(--_line);
+  border-radius: 16px; background: var(--_surface); }
+.card:focus-within { border-color: color-mix(in srgb, var(--_accent) 55%, var(--_line)); }
+.grow { flex: 1; }
+.pill { display: inline-flex; align-items: center; gap: .3rem; max-width: 70%; padding: .22rem .65rem; font-size: .78rem;
+  color: var(--_muted); background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 999px;
+  cursor: pointer; }
+.pill::after { content: "▾"; font-size: .7rem; }
+.pill:hover, .pill[aria-expanded="true"] { color: var(--chat-text, CanvasText); border-color: var(--_muted); }
+.pill-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the agent's menus, opened from the pill: above the composer */
+.choices { position: absolute; inset-inline: .6rem; bottom: calc(100% - .1rem); z-index: 1; display: flex; flex-wrap: wrap;
+  align-items: center; gap: .5rem .9rem; padding: .6rem .7rem; background: var(--chat-bg, Canvas);
+  border: 1px solid var(--_line); border-radius: 12px; box-shadow: 0 -8px 28px rgb(0 0 0 / .18); }
 .model { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
   background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .55rem;
   cursor: pointer; }
 .model::after { content: " ▾"; color: var(--_muted); }
 .model:disabled { cursor: default; opacity: .6; }
-.models { position: absolute; left: .6rem; right: .6rem; bottom: calc(100% - .2rem); z-index: 1; display: flex;
+.models { position: absolute; left: .6rem; right: .6rem; bottom: calc(100% - .2rem); z-index: 2; display: flex;
   flex-direction: column; gap: .4rem; max-height: min(26rem, 60vh); padding: .5rem; background: var(--chat-bg, Canvas);
   border: 1px solid var(--_line); border-radius: 12px; box-shadow: 0 -8px 28px rgb(0 0 0 / .18); }
 .models input[type=search] { font: inherit; font-size: .88rem; color: inherit; padding: .4rem .6rem;
@@ -225,14 +242,11 @@ form { position: relative; display: flex; flex-direction: column; gap: .45rem; p
 .models .tag { font-size: .68rem; font-weight: 600; color: var(--_accent);
   border: 1px solid currentColor; border-radius: 999px; padding: 0 .4rem; }
 .models li.empty { cursor: default; color: var(--_muted); }
-textarea { font: inherit; color: inherit; resize: none; min-height: 2.7rem; max-height: 12rem; field-sizing: content;
-  padding: .5rem .7rem; background: var(--_surface); border: 1px solid var(--_line); border-radius: 10px; }
-textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, transparent); outline-offset: -1px; }
-.row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.buttons { display: flex; gap: .4rem; margin-left: auto; }
-.history { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .55rem;
-  cursor: pointer; }
-.history:hover { border-color: var(--_muted); }
+textarea { font: inherit; color: inherit; resize: none; min-height: 2.6rem; max-height: 12rem; field-sizing: content;
+  padding: .4rem .45rem; background: transparent; border: 0; outline: none; }
+/* empty, the box runs the page's way (dir="auto" alone would set its placeholder left to right) */
+textarea:placeholder-shown { unicode-bidi: isolate; direction: inherit; }
+.row { display: flex; align-items: center; gap: .3rem; }
 .past { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; }
 .past-head { display: flex; align-items: center; gap: .35rem; margin-bottom: .6rem; }
 .icon { display: inline-flex; align-items: center; justify-content: center; color: var(--_muted); background: none;
@@ -281,13 +295,12 @@ textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, trans
 .setting { display: inline-flex; align-items: center; gap: .3rem; font-size: .75rem; color: var(--_muted); }
 select, button { font: inherit; font-size: .82rem; color: inherit; }
 select { max-width: 10rem; text-overflow: ellipsis; }
-select, .new { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px;
-  padding: .28rem .45rem; }
-.new { cursor: pointer; }
-.new:hover { border-color: var(--_muted); }
-.send { min-width: 4.5rem; padding: .32rem .9rem; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600;
-  color: var(--chat-bg, Canvas); background: var(--_accent); }
-.send.stop { color: inherit; background: var(--_surface); box-shadow: inset 0 0 0 1px var(--_line); }
+select { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .45rem; }
+/* Send: a round button; Stop while an answer is being written */
+.send { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0;
+  border: 0; border-radius: 50%; cursor: pointer; color: var(--chat-bg, Canvas); background: var(--_accent); }
+.send svg { width: 16px; height: 16px; }
+.send.stop { color: var(--chat-text, CanvasText); background: var(--chat-bg, Canvas); box-shadow: inset 0 0 0 1px var(--_line); }
 .send:disabled { opacity: .5; cursor: default; }
 `;
 
@@ -321,6 +334,8 @@ export class AcpChat extends HTMLElement {
   #send: HTMLButtonElement;
   #picker: HTMLSelectElement;
   #settings: HTMLElement;
+  /** The agent's menus (agent, model, effort), opened from the pill under the message. */
+  #choices: HTMLElement;
   /** The model list, opened above the message box. */
   #models: HTMLElement;
   /** The settings shown, to put back when a change fails. */
@@ -358,22 +373,31 @@ export class AcpChat extends HTMLElement {
   constructor() {
     super();
     const root = this.attachShadow({ mode: "open" });
+    // A header (the title, History, New chat, Maximise), the conversation, and the composer: one card with the
+    // message, then the agent's settings folded into a pill (opening them), the microphone and Send.
     root.innerHTML = `<style>${STYLE}</style>
+<div class="head" part="head">
+  <span class="title"></span>
+  <button type="button" class="icon history" hidden></button>
+  <button type="button" class="icon new"></button>
+  <button type="button" class="icon maximize" part="maximize" hidden></button>
+</div>
 <div class="log" role="log" aria-live="polite"><p class="hint"></p></div>
 <div class="past" hidden></div>
 <form>
   <div class="models" hidden></div>
-  <textarea rows="1" dir="auto"></textarea>
-  <div class="row">
-    <select class="agents"></select>
+  <div class="choices" hidden>
+    <label class="setting"><span class="agent-label"></span><select class="agents"></select></label>
     <span class="settings"></span>
-    <span class="buttons">
-      <button type="button" class="icon maximize" part="maximize" hidden></button>
-      <button type="button" class="history" hidden></button>
-      <button type="button" class="new"></button>
+  </div>
+  <div class="card">
+    <textarea rows="1" dir="auto"></textarea>
+    <div class="row">
+      <button type="button" class="pill" aria-haspopup="true" aria-expanded="false"><span class="pill-text"></span></button>
+      <span class="grow"></span>
       <button type="button" class="icon mic" part="mic" hidden></button>
       <button type="submit" class="send"></button>
-    </span>
+    </div>
   </div>
 </form>`;
     this.#styles = root.appendChild(document.createElement("style"));
@@ -384,6 +408,26 @@ export class AcpChat extends HTMLElement {
     this.#picker = root.querySelector("select")!;
     this.#settings = root.querySelector(".settings")!;
     this.#models = root.querySelector(".models")!;
+    this.#choices = root.querySelector(".choices")!;
+    root.querySelector(".pill")!.addEventListener("click", () => this.#toggleChoices());
+    this.#choices.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.#models.hidden) {
+        this.#toggleChoices(false);
+        root.querySelector<HTMLButtonElement>(".pill")!.focus();
+      }
+    });
+    // a click outside the menus (and outside the model list they open) closes them
+    document.addEventListener("click", (event) => {
+      if (this.#choices.hidden) return;
+      const path = event.composedPath();
+      if (
+        !path.includes(this.#choices) &&
+        !path.includes(this.#models) &&
+        !path.some((node) => (node as Element).classList?.contains("pill"))
+      ) {
+        this.#toggleChoices(false);
+      }
+    });
     this.#past = root.querySelector(".past")!;
     this.#past.addEventListener("click", (event) => {
       if (!(event.target as Element).closest(".menu, .more")) this.#closeMenus();
@@ -455,13 +499,18 @@ export class AcpChat extends HTMLElement {
     this.#input.placeholder = say("placeholder");
     this.#picker.setAttribute("aria-label", say("agent"));
     this.#picker.title = say("agentTitle");
-    const history = root.querySelector<HTMLButtonElement>(".history")!;
-    history.textContent = say("history");
-    history.title = say("historyTitle");
-    const fresh = root.querySelector<HTMLButtonElement>(".new")!;
-    fresh.textContent = say("newChat");
-    fresh.title = say("newChatTitle");
-    this.#send.textContent = say(this.#answering ? "stop" : "send");
+    root.querySelector(".title")!.textContent = this.getAttribute("heading") ?? say("chat");
+    root.querySelector(".agent-label")!.textContent = say("agent");
+    const iconWithLabel = (selector: string, svg: string, label: string) => {
+      const button = root.querySelector<HTMLButtonElement>(selector)!;
+      button.innerHTML = svg;
+      button.title = label;
+      button.setAttribute("aria-label", label);
+    };
+    iconWithLabel(".history", HISTORY_ICON, say("historyTitle"));
+    iconWithLabel(".new", NEW_ICON, say("newChatTitle"));
+    root.querySelector(".pill")!.setAttribute("aria-label", say("settingsMenu"));
+    this.#drawSend(this.#answering !== null);
     this.#hint.textContent = this.getAttribute("hint") ?? say("hint");
   }
 
@@ -896,6 +945,7 @@ export class AcpChat extends HTMLElement {
       select.disabled = waiting || this.#answering !== null;
       select.addEventListener("change", () => void this.#change(option, select.value, select));
     }
+    this.#drawPill(settings);
   }
 
   async #change(option: SessionOption, value: string, control: { disabled: boolean }): Promise<void> {
@@ -1666,9 +1716,36 @@ export class AcpChat extends HTMLElement {
     });
   }
 
-  #busy(busy: boolean): void {
-    this.#send.textContent = this.#say(busy ? "stop" : "send");
+  /** Send, or Stop while an answer is being written: a round icon button. */
+  #drawSend(busy: boolean): void {
+    this.#send.innerHTML = busy ? STOP_ICON : SEND_ICON;
+    this.#send.title = this.#say(busy ? "stop" : "send");
+    this.#send.setAttribute("aria-label", this.#send.title);
     this.#send.classList.toggle("stop", busy);
+  }
+
+  /**
+   * The pill under the message: the agent, its model and its effort, as chosen ("Codex · 6.2 Sol · High");
+   * pressing it opens their menus above the composer.
+   */
+  #drawPill(settings: SessionOption[] = this.#shown): void {
+    const parts = [this.#picker.selectedOptions[0]?.textContent ?? ""];
+    for (const option of settings) {
+      const value = option.values.find((candidate) => candidate.value === option.current);
+      if (value || option.current) parts.push(value?.name ?? option.current);
+    }
+    this.shadowRoot!.querySelector(".pill-text")!.textContent = parts.filter(Boolean).join(" · ");
+  }
+
+  #toggleChoices(open = this.#choices.hidden): void {
+    this.#choices.hidden = !open;
+    this.shadowRoot!.querySelector(".pill")!.setAttribute("aria-expanded", String(open));
+    if (!open) this.#closeModels();
+  }
+
+  #busy(busy: boolean): void {
+    this.#drawSend(busy);
+    if (busy) this.#toggleChoices(false);
     this.#picker.disabled = busy;
     for (const control of this.#settings.querySelectorAll<HTMLSelectElement | HTMLButtonElement>(
       "select, button",
@@ -1784,6 +1861,9 @@ const MIC_ICON = ICON(
   '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><path d="M12 19v3"/>',
 );
 const STOP_ICON = ICON('<rect x="6" y="6" width="12" height="12" rx="2"/>');
+const SEND_ICON = ICON('<path d="M12 19V5M5 12l7-7 7 7"/>');
+const HISTORY_ICON = ICON('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>');
+const NEW_ICON = ICON('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>');
 /** A dictation's longest: a message, not a lecture (and the server takes 10 MB at most). */
 const MAX_RECORDING_S = 120;
 const RESTORE_ICON = ICON('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>');
