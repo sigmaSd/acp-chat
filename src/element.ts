@@ -104,6 +104,8 @@ export type RenderApp = (data: unknown, context: AppContext) => Node | null;
 export type SendOptions = { label?: string; images?: Blob[] };
 
 const AGENT_KEY = "acp-chat-agent";
+/** The dictation language last picked ("" for Auto). */
+const DICTATION_KEY = "acp-chat-dictation-language";
 /** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
 const SETTINGS_KEY = "acp-chat-settings:";
 /** Each agent's menus as last seen (`acp-chat-menus:<agent>`), shown at once while its conversation opens. */
@@ -144,6 +146,8 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
 .mic { gap: .25rem; }
+.mic-language { max-width: 7.5rem; padding: .18rem .45rem; font-size: .75rem; color: var(--_muted); background: var(--chat-bg, Canvas);
+  border: 1px solid var(--_line); border-radius: 999px; cursor: pointer; }
 .mic.recording { color: var(--_error);
   box-shadow: 0 0 0 calc(var(--level, 0) * 7px) color-mix(in srgb, var(--_error) 30%, transparent); }
 .mic .time { font-size: .75rem; font-variant-numeric: tabular-nums; }
@@ -395,6 +399,7 @@ export class AcpChat extends HTMLElement {
     <div class="row">
       <button type="button" class="pill" aria-haspopup="true" aria-expanded="false"><span class="pill-text"></span></button>
       <span class="grow"></span>
+      <select class="mic-language" part="mic-language" hidden></select>
       <button type="button" class="icon mic" part="mic" hidden></button>
       <button type="submit" class="send"></button>
     </div>
@@ -539,9 +544,40 @@ export class AcpChat extends HTMLElement {
     cancelled: boolean;
   } | null = null;
 
-  #offerMicrophone(): void {
+  #offerMicrophone(languages: string[]): void {
     const mic = this.shadowRoot!.querySelector<HTMLButtonElement>(".mic")!;
     mic.hidden = false;
+    if (languages.length > 0) {
+      // Auto (detected), or a language to tell the engine: each named in the page's own language
+      const choice = this.shadowRoot!.querySelector<HTMLSelectElement>(".mic-language")!;
+      const page = this.closest<HTMLElement>("[lang]")?.lang || document.documentElement.lang || navigator.language;
+      let names: Intl.DisplayNames | null = null;
+      try {
+        names = new Intl.DisplayNames([page], { type: "language" });
+      } catch {
+        // no names for this locale: the codes then
+      }
+      choice.append(
+        new Option(this.#say("dictateAuto"), ""),
+        ...languages.map((code) => new Option(names?.of(code) ?? code, code)),
+      );
+      try {
+        const kept = localStorage.getItem(DICTATION_KEY) ?? "";
+        if (languages.includes(kept)) choice.value = kept;
+      } catch {
+        // storage off: Auto
+      }
+      choice.title = this.#say("dictateLanguage");
+      choice.setAttribute("aria-label", choice.title);
+      choice.addEventListener("change", () => {
+        try {
+          localStorage.setItem(DICTATION_KEY, choice.value);
+        } catch {
+          // storage off: for this page only
+        }
+      });
+      choice.hidden = false;
+    }
     this.#drawMicrophone();
     mic.addEventListener("click", () => {
       if (mic.classList.contains("working")) return;
@@ -649,7 +685,8 @@ export class AcpChat extends HTMLElement {
     }
     this.#drawMicrophone("working");
     try {
-      const response = await fetch(this.#url("transcribe"), {
+      const language = this.shadowRoot!.querySelector<HTMLSelectElement>(".mic-language")!.value;
+      const response = await fetch(this.#url(`transcribe${language ? `?language=${encodeURIComponent(language)}` : ""}`), {
         method: "POST",
         headers: { "content-type": type },
         body: new Blob(chunks, { type }),
@@ -1621,12 +1658,14 @@ export class AcpChat extends HTMLElement {
 
   async #loadAgents(): Promise<void> {
     try {
-      const { agents, transcribe } = (await this.#call("GET", "agents")) as {
+      const { agents, transcribe, languages } = (await this.#call("GET", "agents")) as {
         agents: AgentInfo[];
         transcribe?: boolean;
+        languages?: string[];
       };
       // speech to text, when the server has an engine and the browser lets the page record
-      if (transcribe && typeof MediaRecorder !== "undefined" && navigator.mediaDevices) this.#offerMicrophone();
+      if (transcribe && typeof MediaRecorder !== "undefined" && navigator.mediaDevices)
+        this.#offerMicrophone(languages ?? []);
       let saved: string | null = null;
       try {
         saved = localStorage.getItem(AGENT_KEY);

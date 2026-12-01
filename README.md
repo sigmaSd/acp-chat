@@ -94,20 +94,22 @@ A page the user moves around in can say more, as it goes:
   where it makes no sense with `acp-chat::part(maximize) { display: none }`.
 - **Dictation**: give `chatServer` a `transcribe` engine and the panel gets a microphone. Press it, speak, press
   again (Esc cancels): the speech is written into the message box where the cursor is, not sent. The engine
-  here is a local Whisper, so no one's voice leaves the computer:
+  here runs on the computer itself, so no one's voice leaves it:
 
   ```ts
-  import { whisper } from "acp-chat";
-  chatServer({ …, transcribe: whisper({ model: "…/ggml-large-v3-turbo-q5_0.bin", prompt: "words to expect" }) });
+  import { speech } from "acp-chat";
+  chatServer({ …, transcribe: speech({ model: "…/models/whisper-large-v3-turbo-Q4_K_M.gguf" }) });
   ```
 
-  It runs whisper.cpp's `whisper-server` (Fedora: `sudo dnf install whisper-cpp`) on 127.0.0.1, started on the
-  first dictation and kept with its model loaded, stopped after 10 idle minutes and on close; ffmpeg turns the
-  browser's recording into the wav it reads. Models: the `ggml-*.bin` files of
-  [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) (large-v3-turbo handles English and
-  Arabic well); keeping them in `~/.local/share/acp-chat/whisper/` lets apps share one. The route
-  (`POST <prefix>transcribe`) takes audio only, 10 MB at most, and keeps none of it. The microphone needs a
-  secure page: https, or 127.0.0.1 on the same computer.
+  It's [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine of the Handy app, from its
+  npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It runs in a
+  process of its own, started on the first dictation and kept with its model loaded, stopped after 10 idle
+  minutes and on close; ffmpeg turns the browser's recording into the samples it reads. Models are GGUF files
+  from [huggingface.co/handy-computer](https://huggingface.co/handy-computer): Whisper large-v3-turbo detects
+  the language (about 0.5 GB); Cohere Transcribe Arabic is more accurate in Arabic and English but must be told
+  which (`?language=ar` on the route, or `language` here). Keeping them in `~/.local/share/acp-chat/models/`
+  lets apps share them. The route (`POST <prefix>transcribe`) takes audio only, 10 MB at most, and keeps none
+  of it. The microphone needs a secure page: https, or 127.0.0.1 on the same computer.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
 - `chat.describeTool = (tool) => "💊 Drugs: amoxicillin" | "" | null`: the page's own words for a tool call
