@@ -357,9 +357,11 @@ test("server: speech to text only with an engine, audio only, 10 MB at most; the
   }
 });
 
-// The real engine, where its model is installed (it's 0.5 GB: not fetched for a test)
-const MODEL = `${process.env.HOME}/.local/share/acp-chat/models/whisper-large-v3-turbo-Q4_K_M.gguf`;
-test.skipIf(!existsSync(MODEL))("speech: transcribe.cpp writes down a spoken sentence, in its own process, and says what's missing", async () => {
+// The real engine, where its models are installed (1.6 GB: not fetched for a test)
+const MODELS = `${process.env.HOME}/.local/share/acp-chat/models`;
+const COHERE = `${MODELS}/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf`;
+const VOXLINGUA = `${MODELS}/lang-id-voxlingua107-ecapa-Q8_0.gguf`;
+test.skipIf(!existsSync(COHERE) || !existsSync(VOXLINGUA))("speech: transcribe.cpp writes down a spoken sentence, picked or identified, and says what's missing", async () => {
   const { speech } = await import("../src/speech.ts");
   // a sentence spoken by espeak-ng or flite if there's one here, as a browser would record it (opus in webm)
   const voice = ["espeak-ng", "espeak", "flite"].find((name) => spawnSync("sh", ["-c", `command -v ${name}`]).status === 0);
@@ -367,25 +369,15 @@ test.skipIf(!existsSync(MODEL))("speech: transcribe.cpp writes down a spoken sen
   const folder = mkdtempSync(join(tmpdir(), "acp-chat-speech-"));
   const wav = join(folder, "said.wav");
   spawnSync(voice, voice === "flite" ? ["-t", "the middle prayer", "-o", wav] : ["-w", wav, "the middle prayer"]);
-  const recording = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", wav, "-c:a", "libopus", "-f", "webm", "pipe:1"], { maxBuffer: 1 << 24 }).stdout;
-  const engine = speech({ model: MODEL });
+  const recording = new Uint8Array(spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-i", wav, "-c:a", "libopus", "-f", "webm", "pipe:1"], { maxBuffer: 1 << 24 }).stdout);
+  const engine = speech({ languageModels: { ar: COHERE, en: COHERE }, identify: VOXLINGUA });
   try {
-    expect((await engine(new Uint8Array(recording), "audio/webm")).toLowerCase()).toContain("middle prayer");
-    // a model of its own for English, picked or identified (espeak's voice is too odd for the identifier to be
-    // sure: sureEnough 0 here)
-    const cohere = MODEL.replace("whisper-large-v3-turbo", "cohere-transcribe-arabic-07-2026");
-    const voxlingua = MODEL.replace("whisper-large-v3-turbo-Q4_K_M", "lang-id-voxlingua107-ecapa-Q8_0");
-    if (existsSync(cohere) && existsSync(voxlingua)) {
-      const routed = speech({ model: MODEL, languageModels: { en: cohere, ar: cohere }, identify: voxlingua, sureEnough: 0 });
-      try {
-        expect((await routed(new Uint8Array(recording), "audio/webm", { language: "en" })).toLowerCase()).toContain("middle prayer");
-        expect((await routed(new Uint8Array(recording), "audio/webm")).toLowerCase()).toContain("middle prayer");
-      } finally {
-        routed.close();
-      }
-    }
+    // picked, and Auto (identified among Arabic and English: no other model to fall back on)
+    expect((await engine(recording, "audio/webm", { language: "en" })).toLowerCase()).toContain("middle prayer");
+    expect((await engine(recording, "audio/webm")).toLowerCase()).toContain("middle prayer");
     await expect(engine(new Uint8Array([1, 2, 3]), "audio/webm")).rejects.toThrow(/ffmpeg/);
-    await expect(speech({ model: join(folder, "none.gguf") })(new Uint8Array(recording), "audio/webm")).rejects.toThrow(/no speech model/);
+    await expect(engine(recording, "audio/webm", { language: "fr" })).rejects.toThrow(/no speech model for "fr"/);
+    await expect(speech({ languageModels: { en: join(folder, "none.gguf") } })(recording, "audio/webm")).rejects.toThrow(/no speech model at/);
   } finally {
     engine.close();
     rmSync(folder, { recursive: true, force: true });

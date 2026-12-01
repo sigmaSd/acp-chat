@@ -3,20 +3,23 @@
 // Cohere Transcribe, Parakeet, Moonshine… as GGUF models, on the CPU or a GPU through Vulkan) from its npm
 // package, which brings the native library prebuilt: nothing to compile, no server program to install.
 //
-//   const transcribe = speech({ model: `${homedir()}/.local/share/acp-chat/models/whisper-large-v3-turbo-Q4_K_M.gguf` });
-//   chatServer({ …, transcribe });
+//   const models = `${homedir()}/.local/share/acp-chat/models`;
+//   const cohere = `${models}/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf`;
+//   const transcribe = speech({
+//     languageModels: { ar: cohere, en: cohere },
+//     identify: `${models}/lang-id-voxlingua107-ecapa-Q8_0.gguf`,
+//   });
+//   chatServer({ …, transcribe, dictationLanguages: ["ar", "en"] });
 //
 // The model runs in a process of its own (./speech-worker.ts), started on the first dictation and kept with
 // the model loaded, stopped after some idle minutes and on close. ffmpeg turns the browser's recording
 // (webm/opus) into the 16 kHz mono samples the models read; the audio only ever lives in memory.
 //
 // Models: the GGUF files published under huggingface.co/handy-computer (each model's page has them by
-// quantization; transcribe.cpp's release catalog lists their accuracy per language and speed). Whisper
-// detects the language itself; some (Cohere Transcribe) need it given, and may be better at it: give them as
-// `languageModels`, and an `identify` model (VoxLingua107) to tell which language a recording is in when the
-// panel says Auto. Speech in none of those languages goes to `model`.
-//
-//   speech({ model: whisper, languageModels: { ar: cohere, en: cohere }, identify: voxlingua })
+// quantization; transcribe.cpp's release catalog lists their accuracy per language and speed). Some models
+// detect the language themselves (Whisper: give it as `model`, for any language); others must be told it
+// (Cohere Transcribe): give them as `languageModels`, with an `identify` model (VoxLingua107) to tell which of
+// those languages a recording is in when the panel says Auto.
 
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -25,17 +28,21 @@ import { existsSync } from "node:fs";
 export type Transcribe = (audio: Uint8Array, type: string, options?: { language?: string }) => Promise<string>;
 
 export type SpeechOptions = {
-  /** A transcribe.cpp model file (GGUF): for any language, or the ones `languageModels` don't cover. */
-  model: string;
+  /**
+   * A transcribe.cpp model file (GGUF) for any language, which detects it itself (Whisper): for speech in a
+   * language `languageModels` don't cover. Without it, Auto always picks one of theirs.
+   */
+  model?: string;
   /** Models for given languages ("ar", "en"…), used when the language is known: picked, or identified. */
   languageModels?: Record<string, string>;
   /**
-   * A language identification model (GGUF): with Auto, it picks one of `languageModels`' languages, or none
-   * when it isn't sure enough (`model` then, which may detect it itself).
+   * A language identification model (GGUF): with Auto, it picks one of `languageModels`' languages (or, with
+   * a `model`, none when it isn't sure enough: `model` then). Without it, Auto is the first language given.
    */
   identify?: string;
   /**
-   * How sure the identification must be, as its share of the languages offered (0–1): 0.25. Low on purpose:
+   * With a `model`: how sure the identification must be, as its share of the languages offered (0–1): 0.25.
+   * Low on purpose:
    * the choice is only among those languages, and speech mixing them (Arabic with French words) scores lower;
    * speech plainly in another language still falls under it.
    */
@@ -103,30 +110,42 @@ export function speech(options: SpeechOptions): Speech {
     });
   }
 
-  /** The language to write it down in: picked, else identified among the languages with a model of their own. */
-  async function languageOf(pcm: Float32Array, picked: string | undefined): Promise<string | undefined> {
-    if (picked && picked !== "auto") return picked;
+  /**
+   * The language to write it down in, and the model for it: picked, else identified among the languages with
+   * a model of their own; unsure (or no identifier), the any-language model if there's one, else the first
+   * language.
+   */
+  async function choose(pcm: Float32Array, picked: string | undefined): Promise<{ model: string; language?: string }> {
     const allowed = Object.keys(byLanguage);
-    if (!options.identify || allowed.length === 0) return undefined;
-    const { code, share } = await ask<{ code: string | null; share: number }>({
-      op: "identify",
-      model: options.identify,
-      pcm,
-      allowed,
-    });
-    options.log?.(`speech: identified ${code} (${Math.round(share * 100)}% within ${allowed.join(", ")})`);
-    return code && share >= (options.sureEnough ?? 0.25) ? code : undefined;
+    if (picked && picked !== "auto") {
+      const model = byLanguage[picked] ?? options.model;
+      if (!model) throw new Error(`no speech model for "${picked}"`);
+      return { model, language: picked };
+    }
+    if (options.identify && allowed.length > 0) {
+      const { code, share } = await ask<{ code: string | null; share: number }>({
+        op: "identify",
+        model: options.identify,
+        pcm,
+        allowed,
+      });
+      options.log?.(`speech: identified ${code} (${Math.round(share * 100)}% within ${allowed.join(", ")})`);
+      if (code && byLanguage[code] && (!options.model || share >= (options.sureEnough ?? 0.25)))
+        return { model: byLanguage[code], language: code };
+    }
+    if (options.model) return { model: options.model };
+    const first = allowed[0];
+    if (!first) throw new Error("no speech model given");
+    return { model: byLanguage[first]!, language: first };
   }
 
   const transcribe = async (audio: Uint8Array, _type: string, request?: { language?: string }) => {
     clearTimeout(idle);
     try {
-      for (const file of [options.model, ...Object.values(byLanguage), ...(options.identify ? [options.identify] : [])]) {
-        if (!existsSync(file)) throw new Error(`no speech model at ${file}`);
-      }
+      const files = [options.model, ...Object.values(byLanguage), options.identify].filter((file): file is string => !!file);
+      for (const file of files) if (!existsSync(file)) throw new Error(`no speech model at ${file}`);
       const pcm = await toPcm(ffmpeg, audio);
-      const language = await languageOf(pcm, request?.language ?? options.language);
-      const model = (language && byLanguage[language]) || options.model;
+      const { model, language } = await choose(pcm, request?.language ?? options.language);
       const { text } = await ask<{ text: string }>({
         op: "transcribe",
         model,

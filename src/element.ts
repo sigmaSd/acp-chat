@@ -148,9 +148,16 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
 .mic { gap: .25rem; }
 /* a narrow panel: the settings pill gives way (its text ends in …), the buttons keep their size */
 .card > .row .pill { min-width: 0; }
-.card > .row .mic, .card > .row .mic-language, .card > .row .send { flex-shrink: 0; }
-.mic-language { max-width: 7.5rem; padding: .18rem .45rem; font-size: .75rem; color: var(--_muted); background: var(--chat-bg, Canvas);
+.card > .row .mic, .card > .row .mic-choice, .card > .row .send { flex-shrink: 0; }
+/* the language choice: a pill like the settings one, its ▾ drawn at the end of the text whichever way the page
+   runs (a native select puts its arrow on the right even in Arabic) */
+.mic-choice { position: relative; display: inline-flex; flex-shrink: 0; }
+.mic-choice::after { content: "▾"; position: absolute; inset-inline-end: .55rem; top: 50%; transform: translateY(-50%);
+  font-size: .7rem; color: var(--_muted); pointer-events: none; }
+.mic-language { appearance: none; -webkit-appearance: none; max-width: 7.5rem; padding-block: .22rem;
+  padding-inline: .65rem 1.4rem; font-size: .78rem; color: var(--_muted); background: var(--chat-bg, Canvas);
   border: 1px solid var(--_line); border-radius: 999px; cursor: pointer; }
+.mic-language:hover, .mic-language:focus-visible { color: var(--chat-text, CanvasText); border-color: var(--_muted); outline: none; }
 .mic.recording { color: var(--_error);
   box-shadow: 0 0 0 calc(var(--level, 0) * 7px) color-mix(in srgb, var(--_error) 30%, transparent); }
 .mic .time { font-size: .75rem; font-variant-numeric: tabular-nums; }
@@ -402,7 +409,7 @@ export class AcpChat extends HTMLElement {
     <div class="row">
       <button type="button" class="pill" aria-haspopup="true" aria-expanded="false"><span class="pill-text"></span></button>
       <span class="grow"></span>
-      <select class="mic-language" part="mic-language" hidden></select>
+      <span class="mic-choice" hidden><select class="mic-language" part="mic-language"></select></span>
       <button type="button" class="icon mic" part="mic" hidden></button>
       <button type="submit" class="send"></button>
     </div>
@@ -579,7 +586,7 @@ export class AcpChat extends HTMLElement {
           // storage off: for this page only
         }
       });
-      choice.hidden = false;
+      choice.parentElement!.hidden = false;
     }
     this.#drawMicrophone();
     mic.addEventListener("click", () => {

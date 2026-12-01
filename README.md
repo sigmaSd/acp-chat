@@ -98,18 +98,25 @@ A page the user moves around in can say more, as it goes:
 
   ```ts
   import { speech } from "acp-chat";
-  chatServer({ …, transcribe: speech({ model: "…/models/whisper-large-v3-turbo-Q4_K_M.gguf" }) });
+  const cohere = "…/models/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf";
+  chatServer({
+    …,
+    transcribe: speech({ languageModels: { ar: cohere, en: cohere }, identify: "…/models/lang-id-voxlingua107-ecapa-Q8_0.gguf" }),
+    dictationLanguages: ["ar", "en"],
+  });
   ```
 
   It's [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine of the Handy app, from its
   npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It runs in a
-  process of its own, started on the first dictation and kept with its model loaded, stopped after 10 idle
+  process of its own, started on the first dictation and kept with its models loaded, stopped after 10 idle
   minutes and on close; ffmpeg turns the browser's recording into the samples it reads. Models are GGUF files
-  from [huggingface.co/handy-computer](https://huggingface.co/handy-computer): Whisper large-v3-turbo detects
-  the language (about 0.5 GB); Cohere Transcribe Arabic is more accurate in Arabic and English but must be told
-  which (`?language=ar` on the route, or `language` here). Keeping them in `~/.local/share/acp-chat/models/`
-  lets apps share them. The route (`POST <prefix>transcribe`) takes audio only, 10 MB at most, and keeps none
-  of it. The microphone needs a secure page: https, or 127.0.0.1 on the same computer.
+  from [huggingface.co/handy-computer](https://huggingface.co/handy-computer). `languageModels` take languages
+  they're told (Cohere Transcribe Arabic: Arabic and English, about a second for a sentence on an iGPU); with
+  `dictationLanguages`, the panel offers them next to the microphone, with Auto, where the `identify` model
+  (VoxLingua107, 27 MB) tells which it is. A `model` that detects any language itself (Whisper) can take what
+  they don't cover. Keeping models in `~/.local/share/acp-chat/models/` lets apps share them. The route
+  (`POST <prefix>transcribe[?language=ar]`) takes audio only, 10 MB at most, and keeps none of it. The
+  microphone needs a secure page: https, or 127.0.0.1 on the same computer.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
 - `chat.describeTool = (tool) => "💊 Drugs: amoxicillin" | "" | null`: the page's own words for a tool call
