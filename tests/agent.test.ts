@@ -4,7 +4,7 @@
 import { PassThrough } from "node:stream";
 import { expect, test } from "vite-plus/test";
 import { Agent, toolsOnly, type AgentSpec, type ChatEvent, type Setup } from "../src/index.ts";
-import { codex, opencode } from "../src/agents.ts";
+import { claude, codex, opencode } from "../src/agents.ts";
 import { RpcPeer } from "../src/rpc.ts";
 import { serveTools } from "../src/tools.ts";
 
@@ -178,4 +178,96 @@ test("tools: list, call, a failing tool and an unknown one", async () => {
     isError: true,
   });
   await expect(client.request("tools/call", { name: "nope" })).rejects.toThrow(/no tool named nope/);
+});
+
+test("settings: a session lists the agent's settings, applies the spec's own, and changes one", async () => {
+  const spec = { ...fake(), sessionOptions: { mode: "read-only", absent: "x" } };
+  const agent = await Agent.start(spec, { cwd, setup });
+  try {
+    const session = await agent.newSession();
+    // groups flattened; booleans (fast) left out; the spec's mode applied; an option it lacks skipped
+    expect(session.options.map((option) => [option.id, option.category, option.current])).toEqual([
+      ["model", "model", "mini"],
+      ["effort", "thought_level", "low"],
+      ["mode", "mode", "read-only"],
+    ]);
+    expect(session.options[0]!.values).toEqual([
+      { value: "mini", name: "Mini", description: undefined },
+      { value: "large", name: "Large", description: "slow" },
+    ]);
+    await session.setOption("model", "large");
+    expect(session.options[0]!.current).toBe("large");
+    await expect(session.setOption("model", "huge")).rejects.toThrow(/isn't one of Model's values/);
+    await expect(session.setOption("nope", "x")).rejects.toThrow(/no setting "nope"/);
+    expect((await collect(session.prompt("settings")))[0]).toEqual({
+      type: "text",
+      text: "model=large effort=low mode=read-only",
+    });
+  } finally {
+    agent.close();
+  }
+});
+
+test("agents: Claude asks before every tool call and Codex is read-only, set per session", () => {
+  expect(claude({ command: "x" }).sessionOptions).toEqual({ mode: "default" });
+  expect(codex({ command: "x" }).sessionOptions).toEqual({ mode: "read-only" });
+});
+
+test("models: the agent's catalogue marks which models are free; a failing one only means fewer facts", async () => {
+  const told = await Agent.start(
+    { ...fake(), models: async () => ({ large: { free: true }, mini: { free: false } }) },
+    {
+      cwd,
+      setup,
+    },
+  );
+  const failing = await Agent.start(
+    {
+      ...fake(),
+      models: async () => {
+        throw new Error("no catalogue");
+      },
+    },
+    { cwd, setup },
+  );
+  try {
+    const session = await told.newSession();
+    expect(session.options[0]!.values.map((value) => [value.value, value.free])).toEqual([
+      ["mini", false],
+      ["large", true],
+    ]);
+    // still marked after a change sends the options again
+    await session.setOption("model", "large");
+    expect(session.options[0]!.values[1]!.free).toBe(true);
+    const plain = await failing.newSession();
+    expect(plain.options[0]!.values.map((value) => value.free)).toEqual([undefined, undefined]);
+    // read again with the next session (here it fails again: still no facts, no error)
+    expect((await failing.newSession()).options[0]!.values[1]!.free).toBeUndefined();
+  } finally {
+    told.close();
+    failing.close();
+  }
+});
+
+test("models: a catalogue that failed once is read again with the next session", async () => {
+  let calls = 0;
+  const agent = await Agent.start(
+    {
+      ...fake(),
+      models: async () => {
+        calls++;
+        if (calls === 1) throw new Error("service starting");
+        return { large: { free: true } };
+      },
+    },
+    { cwd, setup },
+  );
+  try {
+    expect((await agent.newSession()).options[0]!.values[1]!.free).toBeUndefined();
+    expect((await agent.newSession()).options[0]!.values[1]!.free).toBe(true);
+    await agent.newSession();
+    expect(calls).toBe(2); // kept once read
+  } finally {
+    agent.close();
+  }
 });

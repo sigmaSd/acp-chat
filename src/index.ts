@@ -4,14 +4,17 @@
 //   const session = await agent.newSession();
 //   for await (const event of session.prompt("What did people think?")) …
 //
-// The app's tools are served by a script of its own (see ./tools, `serveTools`).
+// The app's tools are served by a script of its own (see ./tools, `serveTools`). For a chat in a page,
+// `chatServer` gives the HTTP routes and ./element the <acp-chat> panel that talks to them.
 
 export { Agent, Session, toolsOnly } from "./agent.ts";
 export type {
   AgentSpec,
   ChatEvent,
+  ModelFacts,
   PermissionAsk,
   Policy,
+  SessionOption,
   Setup,
   StartOptions,
   ToolServer,
@@ -19,3 +22,5 @@ export type {
 export { AGENTS, claude, codex, findBin, opencode } from "./agents.ts";
 export type { AgentOptions } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
+export { chatServer } from "./server.ts";
+export type { AgentInfo, ChatServer, ChatServerOptions, WireEvent } from "./server.ts";

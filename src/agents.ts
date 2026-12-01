@@ -12,9 +12,11 @@
 //
 // The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first.
 
+import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { AgentSpec, Setup } from "./agent.ts";
+import type { AgentSpec, ModelFacts, Setup } from "./agent.ts";
 
 /** Codex features that are on by default and give the model something to do beyond the app's tools. */
 const CODEX_OFF = [
@@ -56,6 +58,8 @@ export function claude(options: AgentOptions = {}): AgentSpec {
     id: "claude",
     label: "Claude",
     command: options.command ?? findBin("claude-agent-acp", options.root),
+    // Its "auto" mode runs tools without asking; "default" asks, so the app's policy sees every call.
+    sessionOptions: { mode: "default" },
     prepare: (setup: Setup) => ({
       sessionMeta: {
         claudeCode: {
@@ -79,6 +83,8 @@ export function codex(options: AgentOptions = {}): AgentSpec {
     id: "codex",
     label: "Codex",
     command: options.command ?? findBin("codex-acp", options.root),
+    // Its sessions open in "agent" mode, which may write in the working folder, whatever the config says.
+    sessionOptions: { mode: "read-only" },
     prepare: (setup: Setup) => ({
       env: {
         CODEX_CONFIG: JSON.stringify({
@@ -97,11 +103,13 @@ export function codex(options: AgentOptions = {}): AgentSpec {
 
 /** opencode, which speaks ACP itself. */
 export function opencode(options: AgentOptions = {}): AgentSpec {
+  const command = options.command ?? findBin("opencode", options.root);
   return {
     id: "opencode",
     label: "opencode",
-    command: options.command ?? findBin("opencode", options.root),
+    command,
     args: ["acp"],
+    models: () => opencodeModels(command),
     prepare: (setup: Setup) => {
       // opencode names MCP tools `<server>_<tool>`.
       const allowed = Object.fromEntries(
@@ -124,6 +132,38 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
     },
   };
 }
+
+/**
+ * opencode's catalogue, from its server (`opencode api GET /api/model`, as medstation reads it): a model is
+ * free when its usual price is nothing, in and out.
+ */
+function opencodeModels(command: string): Promise<Record<string, ModelFacts>> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      command,
+      ["api", "GET", "/api/model"],
+      { cwd: homedir(), timeout: 15_000, maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) => {
+        if (error) return reject(error);
+        try {
+          const models = (JSON.parse(stdout) as { data?: OpencodeModel[] }).data ?? [];
+          const facts: Record<string, ModelFacts> = {};
+          for (const model of models) {
+            const cost = model.cost?.[0];
+            if (model.providerID && model.id && cost) {
+              facts[`${model.providerID}/${model.id}`] = { free: !cost.input && !cost.output };
+            }
+          }
+          resolve(facts);
+        } catch (failure) {
+          reject(failure as Error);
+        }
+      },
+    );
+  });
+}
+
+type OpencodeModel = { id?: string; providerID?: string; cost?: { input?: number; output?: number }[] };
 
 /** The agents this library knows, by id. */
 export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };

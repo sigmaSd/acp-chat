@@ -1,0 +1,735 @@
+// <acp-chat>: a chat panel for a page, talking to chatServer's routes (server.ts). No framework: a custom
+// element with its own shadow DOM, so it drops into any page, plain HTML or one built with Vite, React,
+// Svelte… The page sizes it, and colours it through CSS variables (--chat-bg, --chat-text, --chat-accent…;
+// see STYLE), which default to the system's light or dark colours.
+//
+//   <acp-chat endpoint="/chat/"></acp-chat>
+//   chat.cite = (ref) => ({ href, title }) or null   which [refs] in answers become numbered links
+//   chat.start(context, question?)                   a new conversation about something, optionally asked
+//
+// Served as is, types stripped, by chatServer at <prefix>element.js; a page with a build step can import
+// "acp-chat/element" instead. Answers come from a model that reads text written by strangers, so they're
+// shown as text with a little Markdown (links only to http and https), never as the model's own HTML.
+
+import type { SessionOption } from "./agent.ts";
+import type { AgentInfo, WireEvent } from "./server.ts";
+
+/** A ref the page knows, as a link. */
+export type Cite = (ref: string) => { href: string; title?: string } | null;
+
+const AGENT_KEY = "acp-chat-agent";
+/** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
+const SETTINGS_KEY = "acp-chat-settings:";
+const LABELS: Record<string, string> = { model: "Model", thought_level: "Effort" };
+/** "Free only" in the model list, as left last. */
+const FREE_KEY = "acp-chat-free-only";
+
+const STYLE = `
+:host { display: flex; flex-direction: column; min-height: 0; font: inherit; color: var(--chat-text, CanvasText);
+  background: var(--chat-bg, Canvas);
+  --_muted: var(--chat-muted, color-mix(in srgb, currentColor 60%, transparent));
+  --_line: var(--chat-line, color-mix(in srgb, currentColor 16%, transparent));
+  --_surface: var(--chat-surface, color-mix(in srgb, currentColor 4%, var(--chat-bg, Canvas)));
+  --_accent: var(--chat-accent, LinkText);
+  --_accent-soft: var(--chat-accent-soft, color-mix(in srgb, var(--_accent) 14%, var(--chat-bg, Canvas)));
+  --_error: var(--chat-error, #b3261e); }
+[hidden] { display: none !important; }
+.log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
+  display: flex; flex-direction: column; gap: 1rem; }
+.hint { margin: auto; max-width: 22rem; text-align: center; color: var(--_muted); font-size: .9rem; }
+.user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
+  background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent { line-height: 1.55; overflow-wrap: anywhere; }
+.agent > .text > :first-child { margin-top: 0; }
+.agent > .text > :last-child { margin-bottom: 0; }
+.agent p, .agent ul, .agent ol, .agent pre { margin: .55em 0; }
+.agent ul, .agent ol { padding-left: 1.3em; }
+.agent li { margin: .15em 0; }
+.agent a { color: var(--_accent); }
+.agent code { font-size: .88em; background: var(--_surface); border: 1px solid var(--_line); border-radius: 4px;
+  padding: 0 .25em; }
+.agent pre { overflow-x: auto; padding: .55rem .7rem; background: var(--_surface); border: 1px solid var(--_line);
+  border-radius: 8px; font-size: .85em; }
+.agent pre code { background: none; border: 0; padding: 0; }
+.cites { font-size: .68em; line-height: 0; margin-left: .1em; }
+.cite { font-weight: 600; text-decoration: none; }
+.cite + .cite::before { content: ","; margin-right: .1em; color: var(--_muted); }
+.tools { list-style: none; margin: 0 0 .45rem; padding: 0; font-size: .78rem; color: var(--_muted); }
+.tools li { margin: .1rem 0; }
+.tools .refused { color: var(--_error); }
+.thinking { color: var(--_muted); font-size: .85rem; }
+.thinking::after { content: "…"; display: inline-block; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .2; } }
+.note { margin: .4rem 0 0; font-size: .78rem; color: var(--_muted); }
+.error { margin: .4rem 0 0; font-size: .85rem; color: var(--_error); }
+form { position: relative; display: flex; flex-direction: column; gap: .45rem; padding: .6rem;
+  border-top: 1px solid var(--_line); }
+.model { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left;
+  background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .55rem;
+  cursor: pointer; }
+.model::after { content: " ▾"; color: var(--_muted); }
+.model:disabled { cursor: default; opacity: .6; }
+.models { position: absolute; left: .6rem; right: .6rem; bottom: calc(100% - .2rem); z-index: 1; display: flex;
+  flex-direction: column; gap: .4rem; max-height: min(26rem, 60vh); padding: .5rem; background: var(--chat-bg, Canvas);
+  border: 1px solid var(--_line); border-radius: 12px; box-shadow: 0 -8px 28px rgb(0 0 0 / .18); }
+.models input[type=search] { font: inherit; font-size: .88rem; color: inherit; padding: .4rem .6rem;
+  background: var(--_surface); border: 1px solid var(--_line); border-radius: 8px; }
+.models .free { display: flex; align-items: center; gap: .35rem; font-size: .8rem; color: var(--_muted); }
+.models ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.models li { display: flex; align-items: baseline; gap: .45rem; padding: .35rem .5rem; border-radius: 7px;
+  cursor: pointer; font-size: .86rem; }
+.models li.active { background: var(--_accent-soft); }
+.models li[aria-selected="true"] .name { font-weight: 650; }
+.models li[aria-selected="true"] .name::after { content: " ✓"; color: var(--_accent); }
+.models .id { margin-left: auto; font-size: .72rem; color: var(--_muted); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; min-width: 0; }
+.models .tag::before { content: "free"; font-size: .68rem; font-weight: 600; color: var(--_accent);
+  border: 1px solid currentColor; border-radius: 999px; padding: 0 .4rem; }
+.models li.empty { cursor: default; color: var(--_muted); }
+textarea { font: inherit; color: inherit; resize: none; min-height: 2.7rem; max-height: 12rem; field-sizing: content;
+  padding: .5rem .7rem; background: var(--_surface); border: 1px solid var(--_line); border-radius: 10px; }
+textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, transparent); outline-offset: -1px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.buttons { display: flex; gap: .4rem; margin-left: auto; }
+.settings { display: contents; }
+.setting { display: inline-flex; align-items: center; gap: .3rem; font-size: .75rem; color: var(--_muted); }
+select, button { font: inherit; font-size: .82rem; color: inherit; }
+select { max-width: 10rem; text-overflow: ellipsis; }
+select, .new { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px;
+  padding: .28rem .45rem; }
+.new { cursor: pointer; }
+.new:hover { border-color: var(--_muted); }
+.send { min-width: 4.5rem; padding: .32rem .9rem; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600;
+  color: var(--chat-bg, Canvas); background: var(--_accent); }
+.send.stop { color: inherit; background: var(--_surface); box-shadow: inset 0 0 0 1px var(--_line); }
+.send:disabled { opacity: .5; cursor: default; }
+`;
+
+export class AcpChat extends HTMLElement {
+  /** Which [refs] in answers become links (they stay plain text otherwise). */
+  cite: Cite | null = null;
+  #log: HTMLElement;
+  #input: HTMLTextAreaElement;
+  #send: HTMLButtonElement;
+  #picker: HTMLSelectElement;
+  #settings: HTMLElement;
+  /** The model list, opened above the message box. */
+  #models: HTMLElement;
+  /** The settings shown, to put back when a change fails. */
+  #shown: SessionOption[] = [];
+  #hint: HTMLElement;
+  /** The server's id for the current conversation, once opened. */
+  #session: string | null = null;
+  /** The conversation being opened (its settings shown when it is); null when there's none yet. */
+  #opening: Promise<string | null> | null = null;
+  /** Bumped by every new conversation, so one still opening for an older one is dropped. */
+  #generation = 0;
+  /** What the conversation is about: the agent gets it with the first message. Kept for "New chat". */
+  #startedWith = "";
+  #answering: AbortController | null = null;
+  #loaded = false;
+  #agentsLoaded: Promise<void> = Promise.resolve();
+
+  constructor() {
+    super();
+    const root = this.attachShadow({ mode: "open" });
+    root.innerHTML = `<style>${STYLE}</style>
+<div class="log" role="log" aria-live="polite"><p class="hint"></p></div>
+<form>
+  <div class="models" hidden></div>
+  <textarea rows="1" aria-label="Message" placeholder="Ask… (Enter sends, Shift+Enter for a new line)"></textarea>
+  <div class="row">
+    <select aria-label="Agent" title="Which agent answers"></select>
+    <span class="settings"></span>
+    <span class="buttons">
+      <button type="button" class="new" title="Start over">New chat</button>
+      <button type="submit" class="send">Send</button>
+    </span>
+  </div>
+</form>`;
+    this.#log = root.querySelector(".log")!;
+    this.#hint = root.querySelector(".hint")!;
+    this.#input = root.querySelector("textarea")!;
+    this.#send = root.querySelector(".send")!;
+    this.#picker = root.querySelector("select")!;
+    this.#settings = root.querySelector(".settings")!;
+    this.#models = root.querySelector(".models")!;
+    // A click anywhere else closes the model list (composedPath: the click may come from the page outside).
+    document.addEventListener("click", (event) => {
+      if (this.#models.hidden) return;
+      const path = event.composedPath();
+      if (
+        !path.includes(this.#models) &&
+        !path.some((node) => (node as Element).classList?.contains("model"))
+      ) {
+        this.#closeModels();
+      }
+    });
+
+    root.querySelector("form")!.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (this.#answering) this.stop();
+      else void this.send(this.#input.value);
+    });
+    this.#input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        if (!this.#answering) void this.send(this.#input.value);
+      }
+    });
+    // Typing is coming: open the conversation now, so its settings show and the first answer starts sooner.
+    this.#input.addEventListener("focus", () => {
+      if (!this.#session && !this.#opening) this.#opening = this.#open();
+    });
+    root.querySelector(".new")!.addEventListener("click", () => this.start(this.#startedWith));
+    this.#picker.addEventListener("change", () => {
+      try {
+        localStorage.setItem(AGENT_KEY, this.#picker.value);
+      } catch {
+        // storage off: the choice lasts for this page only
+      }
+      const talking = !this.empty;
+      this.start(this.#startedWith);
+      if (talking)
+        this.#note(`Now talking to ${this.#picker.selectedOptions[0]?.textContent ?? this.#picker.value}.`);
+    });
+  }
+
+  connectedCallback(): void {
+    if (this.#loaded) return;
+    this.#loaded = true;
+    this.#hint.textContent = this.getAttribute("hint") ?? "Ask anything.";
+    this.#agentsLoaded = this.#loadAgents();
+  }
+
+  /** True while nothing has been asked in this conversation. */
+  get empty(): boolean {
+    return !this.#log.querySelector(".user");
+  }
+
+  /** A new conversation about `context` (given to the agent with the first message); asks `question` if given. */
+  start(context = "", question?: string): void {
+    this.stop();
+    if (this.#session) void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
+    this.#session = null;
+    this.#generation++;
+    this.#startedWith = context;
+    this.#log.replaceChildren(this.#hint);
+    this.#hint.hidden = false;
+    this.#opening = this.#open();
+    if (question) void this.send(question);
+    else this.focus();
+  }
+
+  focus(): void {
+    this.#input.focus();
+  }
+
+  /** Stops the answer being written. */
+  stop(): void {
+    if (!this.#answering) return;
+    if (this.#session) void this.#call("POST", `sessions/${this.#session}/cancel`, {}).catch(() => {});
+    this.#answering.abort();
+    this.#answering = null;
+    this.#busy(false);
+  }
+
+  /** Sends a message and shows the answer as it comes. */
+  async send(text: string): Promise<void> {
+    text = text.trim();
+    if (!text || this.#answering) return;
+    this.#input.value = "";
+    this.#hint.hidden = true;
+    this.#add("div", "user").textContent = text;
+    const bubble = this.#add("div", "agent");
+    const tools = bubble.appendChild(document.createElement("ul"));
+    tools.className = "tools";
+    const body = bubble.appendChild(document.createElement("div"));
+    body.className = "text";
+    const thinking = bubble.appendChild(document.createElement("div"));
+    thinking.className = "thinking";
+    thinking.textContent = "Thinking";
+    const toolLines = new Map<string, HTMLLIElement>();
+    const answering = new AbortController();
+    this.#answering = answering;
+    this.#busy(true);
+    let written = "";
+    // Text after a tool call is a new paragraph: agents often say what they'll look up, then answer.
+    let toolSinceText = false;
+
+    try {
+      const session = this.#session ?? (await (this.#opening ??= this.#open()));
+      if (!session || answering.signal.aborted) return; // stopped, or a new conversation started meanwhile
+      const response = await fetch(this.#url(`sessions/${session}/messages`), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ text }),
+        signal: answering.signal,
+      });
+      if (!response.ok || !response.body) throw new Error(await problem(response));
+      let pending = "";
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pending += value;
+        const lines = pending.split("\n");
+        pending = lines.pop()!;
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const event = JSON.parse(line) as WireEvent;
+          this.#keepScrolled(() => {
+            if (event.type === "text") {
+              if (toolSinceText && written && !written.endsWith("\n\n")) written += "\n\n";
+              toolSinceText = false;
+              written += event.text;
+              thinking.hidden = true;
+              body.innerHTML = markdown(written, this.cite);
+            } else if (event.type === "tool") {
+              toolSinceText = true;
+              let item = toolLines.get(event.id);
+              if (!item) {
+                item = tools.appendChild(document.createElement("li"));
+                toolLines.set(event.id, item);
+              }
+              const title = event.title || item.dataset.title || "a tool";
+              item.dataset.title = title;
+              item.textContent = `${STATUS[event.status] ?? "·"} ${toolName(title)}`;
+            } else if (event.type === "refused") {
+              const item = tools.appendChild(document.createElement("li"));
+              item.className = "refused";
+              item.textContent = `✗ refused: ${toolName(event.title)}`;
+            } else if (event.type === "end" && event.stopReason !== "end_turn") {
+              this.#note(
+                event.stopReason === "cancelled" ? "Stopped." : `Ended: ${event.stopReason}.`,
+                bubble,
+              );
+            } else if (event.type === "error") {
+              throw new Error(event.message);
+            }
+          });
+        }
+      }
+    } catch (error) {
+      if (answering.signal.aborted) this.#note("Stopped.", bubble);
+      else {
+        const line = bubble.appendChild(document.createElement("p"));
+        line.className = "error";
+        line.textContent = (error as Error).message;
+        // The conversation may be gone (the agent stopped, the server restarted): the next message starts
+        // a new one, about the same thing.
+        this.#session = null;
+        this.#opening = null;
+      }
+    } finally {
+      thinking.remove();
+      if (!written && !tools.childElementCount) body.remove();
+      if (this.#answering === answering) {
+        this.#answering = null;
+        this.#busy(false);
+      }
+    }
+  }
+
+  /**
+   * Opens a conversation with the chosen agent, about what it was started with, with this agent's saved
+   * model and effort; shows the settings it offers. Null when it failed (shown) or isn't wanted anymore.
+   */
+  async #open(): Promise<string | null> {
+    const generation = this.#generation;
+    await this.#agentsLoaded;
+    const agent = this.#picker.value;
+    if (!agent) return null;
+    this.#settings.replaceChildren();
+    try {
+      const created = (await this.#call("POST", "sessions", {
+        agent,
+        context: this.#startedWith,
+        settings: this.#saved(agent),
+      })) as { id: string; settings: SessionOption[] };
+      if (generation !== this.#generation) {
+        void this.#call("DELETE", `sessions/${created.id}`).catch(() => {});
+        return null;
+      }
+      this.#session = created.id;
+      this.#showSettings(created.settings);
+      return created.id;
+    } catch (error) {
+      if (generation === this.#generation) {
+        this.#opening = null;
+        const line = this.#add("p", "error");
+        line.textContent = (error as Error).message;
+      }
+      return null;
+    }
+  }
+
+  #showSettings(settings: SessionOption[]): void {
+    this.#shown = settings;
+    this.#settings.replaceChildren();
+    this.#closeModels();
+    for (const option of settings) {
+      const label = this.#settings.appendChild(document.createElement("label"));
+      label.className = "setting";
+      label.append(LABELS[option.category] ?? option.name);
+      if (option.category === "model") {
+        label.append(this.#modelButton(option));
+        continue;
+      }
+      const select = label.appendChild(document.createElement("select"));
+      for (const value of option.values) {
+        const entry = select.appendChild(new Option(value.name, value.value));
+        if (value.description) entry.title = value.description;
+      }
+      select.value = option.current;
+      select.disabled = this.#answering !== null;
+      select.addEventListener("change", () => void this.#change(option, select.value, select));
+    }
+  }
+
+  async #change(option: SessionOption, value: string, control: { disabled: boolean }): Promise<void> {
+    const session = this.#session;
+    if (!session || value === option.current) return;
+    control.disabled = true;
+    try {
+      const { settings } = (await this.#call("POST", `sessions/${session}/settings`, {
+        id: option.id,
+        value,
+      })) as { settings: SessionOption[] };
+      this.#save(this.#picker.value, option.category, value);
+      if (session === this.#session) this.#showSettings(settings);
+    } catch (error) {
+      this.#showSettings(this.#shown);
+      this.#note(
+        `Couldn't change ${LABELS[option.category]?.toLowerCase() ?? option.name}: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * The model: a button opening a list to search, since an agent can offer dozens (opencode's providers),
+   * with "Free only" when the agent says which are free.
+   */
+  #modelButton(option: SessionOption): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model";
+    const current = option.values.find((value) => value.value === option.current);
+    button.textContent = current?.name ?? option.current;
+    button.title = `${option.current} (choose another)`;
+    button.disabled = this.#answering !== null;
+    button.setAttribute("aria-haspopup", "listbox");
+    button.addEventListener("click", () => {
+      if (this.#models.hidden) this.#openModels(option, button);
+      else this.#closeModels();
+    });
+    return button;
+  }
+
+  #openModels(option: SessionOption, button: HTMLButtonElement): void {
+    const box = this.#models;
+    const anyFree = option.values.some((value) => value.free);
+    box.innerHTML = `<input type="search" placeholder="Search ${option.values.length} models" aria-label="Search models">
+<label class="free"${anyFree ? "" : " hidden"}><input type="checkbox"> Free only</label>
+<ul role="listbox" aria-label="Models"></ul>`;
+    const search = box.querySelector<HTMLInputElement>("input[type=search]")!;
+    const freeOnly = box.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    const list = box.querySelector("ul")!;
+    try {
+      freeOnly.checked = anyFree && localStorage.getItem(FREE_KEY) === "1";
+    } catch {
+      // storage off
+    }
+    let shown: SessionOption["values"] = [];
+    let active = 0;
+    const draw = () => {
+      const terms = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+      shown = option.values.filter((value) => {
+        if (freeOnly.checked && !value.free) return false;
+        const text = `${value.name} ${value.value}`.toLowerCase();
+        return terms.every((term) => text.includes(term));
+      });
+      active = Math.max(0, Math.min(active, shown.length - 1));
+      list.replaceChildren(
+        ...shown.map((value, index) => {
+          const item = document.createElement("li");
+          item.setAttribute("role", "option");
+          item.setAttribute("aria-selected", String(value.value === option.current));
+          item.classList.toggle("active", index === active);
+          item.dataset.index = String(index);
+          const name = item.appendChild(document.createElement("span"));
+          name.className = "name";
+          name.textContent = value.name;
+          if (value.free) item.appendChild(document.createElement("span")).className = "tag";
+          const id = item.appendChild(document.createElement("span"));
+          id.className = "id";
+          id.textContent = value.value === value.name ? "" : value.value;
+          if (value.description) item.title = value.description;
+          return item;
+        }),
+      );
+      if (shown.length === 0) {
+        const empty = list.appendChild(document.createElement("li"));
+        empty.className = "empty";
+        empty.textContent = "No model matches.";
+      }
+      list.querySelector(".active")?.scrollIntoView({ block: "nearest" });
+    };
+    const pick = (index: number) => {
+      const value = shown[index];
+      if (!value) return;
+      this.#closeModels();
+      button.focus();
+      void this.#change(option, value.value, button);
+    };
+    search.addEventListener("input", () => {
+      active = 0;
+      draw();
+    });
+    freeOnly.addEventListener("change", () => {
+      try {
+        localStorage.setItem(FREE_KEY, freeOnly.checked ? "1" : "0");
+      } catch {
+        // storage off
+      }
+      active = 0;
+      draw();
+      search.focus();
+    });
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        active = (active + (event.key === "ArrowDown" ? 1 : -1) + shown.length) % Math.max(shown.length, 1);
+        draw();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        pick(active);
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        this.#closeModels();
+        button.focus();
+      }
+    });
+    list.addEventListener("click", (event) => {
+      const item = (event.target as HTMLElement).closest<HTMLElement>("li[data-index]");
+      if (item) pick(Number(item.dataset.index));
+    });
+    active = Math.max(
+      0,
+      option.values.findIndex((value) => value.value === option.current),
+    );
+    draw();
+    // the current one might be filtered out by "Free only": start at the top then
+    if (!shown.some((value) => value.value === option.current)) active = 0;
+    box.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    search.focus();
+  }
+
+  #closeModels(): void {
+    this.#models.hidden = true;
+    this.#models.replaceChildren();
+    this.#settings.querySelector(".model")?.setAttribute("aria-expanded", "false");
+  }
+
+  #saved(agent: string): Record<string, string> {
+    try {
+      return JSON.parse(localStorage.getItem(SETTINGS_KEY + agent) ?? "{}") as Record<string, string>;
+    } catch {
+      return {}; // storage off, or not ours
+    }
+  }
+
+  #save(agent: string, category: string, value: string): void {
+    try {
+      localStorage.setItem(
+        SETTINGS_KEY + agent,
+        JSON.stringify({ ...this.#saved(agent), [category]: value }),
+      );
+    } catch {
+      // storage off: the choice lasts for this conversation
+    }
+  }
+
+  async #loadAgents(): Promise<void> {
+    try {
+      const { agents } = (await this.#call("GET", "agents")) as { agents: AgentInfo[] };
+      let saved: string | null = null;
+      try {
+        saved = localStorage.getItem(AGENT_KEY);
+      } catch {
+        // storage off
+      }
+      for (const agent of agents) {
+        const option = this.#picker.appendChild(document.createElement("option"));
+        option.value = agent.id;
+        option.textContent = agent.available ? agent.label : `${agent.label} (not installed)`;
+        option.disabled = !agent.available;
+      }
+      const usable = agents.filter((agent) => agent.available);
+      this.#picker.value = usable.some((agent) => agent.id === saved) ? saved! : (usable[0]?.id ?? "");
+      if (usable.length === 0) this.#hint.textContent = "No agent is installed.";
+    } catch (error) {
+      this.#hint.textContent = `The chat isn't available: ${(error as Error).message}`;
+      this.#send.disabled = true;
+    }
+  }
+
+  #busy(busy: boolean): void {
+    this.#send.textContent = busy ? "Stop" : "Send";
+    this.#send.classList.toggle("stop", busy);
+    this.#picker.disabled = busy;
+    for (const control of this.#settings.querySelectorAll<HTMLSelectElement | HTMLButtonElement>(
+      "select, button",
+    )) {
+      control.disabled = busy;
+    }
+    if (busy) this.#closeModels();
+  }
+
+  #add(tag: string, className: string): HTMLElement {
+    const element = document.createElement(tag);
+    element.className = className;
+    this.#keepScrolled(() => this.#log.append(element));
+    return element;
+  }
+
+  #note(text: string, into: HTMLElement = this.#log): void {
+    const line = document.createElement("p");
+    line.className = "note";
+    line.textContent = text;
+    this.#keepScrolled(() => into.append(line));
+  }
+
+  /** Runs a change, and keeps the log at the bottom if it was there (not if the user scrolled up to read). */
+  #keepScrolled(change: () => void): void {
+    const log = this.#log;
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    change();
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  #url(path: string): string {
+    const endpoint = this.getAttribute("endpoint") ?? "/chat/";
+    return endpoint.endsWith("/") ? endpoint + path : `${endpoint}/${path}`;
+  }
+
+  async #call(method: string, path: string, body?: unknown): Promise<unknown> {
+    const response = await fetch(this.#url(path), {
+      method,
+      headers: body === undefined ? {} : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(await problem(response));
+    return response.status === 204 ? null : response.json();
+  }
+}
+
+const STATUS: Record<string, string> = { pending: "…", in_progress: "…", completed: "✓", failed: "✗" };
+
+/** `mcp__digest__thread` (Claude), `mcp.digest.thread` (Codex) → `digest: thread`. */
+function toolName(title: string): string {
+  return title.replace(/^mcp(?:__|\.)/, "").replace(/^([\w-]+)(?:__|\.)(\w)/, "$1: $2");
+}
+
+async function problem(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as { error?: string };
+    if (body.error) return body.error;
+  } catch {
+    // not JSON
+  }
+  return `${response.status} ${response.statusText}`;
+}
+
+function escape(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/**
+ * The answer as HTML: the text escaped first, then a little Markdown on it (paragraphs, lists, headings as
+ * bold lines, **bold**, *italics*, `code`, fenced code, [links](https://…), bare links) and citations:
+ * `[hn/123]` or `[hn/123, hn/456/789]` become numbered links where `cite` knows the ref.
+ */
+export function markdown(text: string, cite: Cite | null): string {
+  const numbers = new Map<string, number>();
+  const parts = text.split(/```[\w-]*\n?([\s\S]*?)(?:```|$)/);
+  let html = "";
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index]!;
+    if (index % 2 === 1) {
+      html += `<pre><code>${escape(part.replace(/\n$/, ""))}</code></pre>`;
+      continue;
+    }
+    for (const block of part.split(/\n\s*\n/)) {
+      const lines = block.split("\n").filter((line) => line.trim());
+      if (lines.length === 0) continue;
+      const bullet = /^\s*[-*•]\s+/;
+      const numbered = /^\s*\d+[.)]\s+/;
+      if (lines.every((line) => bullet.test(line))) {
+        html += `<ul>${lines.map((line) => `<li>${inline(line.replace(bullet, ""), cite, numbers)}</li>`).join("")}</ul>`;
+      } else if (lines.every((line) => numbered.test(line))) {
+        html += `<ol>${lines.map((line) => `<li>${inline(line.replace(numbered, ""), cite, numbers)}</li>`).join("")}</ol>`;
+      } else {
+        html += `<p>${lines
+          .map((line) => {
+            const heading = /^\s*#{1,6}\s+(.*)$/.exec(line);
+            return heading
+              ? `<strong>${inline(heading[1]!, cite, numbers)}</strong>`
+              : inline(line, cite, numbers);
+          })
+          .join("<br>")}</p>`;
+      }
+    }
+  }
+  return html;
+}
+
+const REF_TEXT = String.raw`[\w-]+\/[\w-]+(?:\/[\w-]+)?`;
+const BRACKETS = String.raw`\[${REF_TEXT}(?:\s*[,;]\s*${REF_TEXT})*\]`;
+const REF = new RegExp(REF_TEXT, "g");
+const CITATIONS = new RegExp(String.raw`\s*${BRACKETS}(?:\s*${BRACKETS})*`, "g");
+
+function inline(line: string, cite: Cite | null, numbers: Map<string, number>): string {
+  // Code spans are set aside first, so nothing inside them is touched.
+  const codes: string[] = [];
+  let html = escape(line).replace(/`([^`]+)`/g, (_, code: string) => {
+    codes.push(`<code>${code}</code>`);
+    return `\uE000${codes.length - 1}\uE000`;
+  });
+  const links: string[] = [];
+  const keep = (anchor: string) => {
+    links.push(anchor);
+    return `\uE001${links.length - 1}\uE001`;
+  };
+  html = html
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label: string, href: string) =>
+      keep(`<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`),
+    )
+    .replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"&]/g, (href) =>
+      keep(`<a href="${href}" target="_blank" rel="noopener noreferrer">${href}</a>`),
+    )
+    // `[a] [b, c]` is one group of citations, "1, 2, 3", set against the word before it.
+    .replace(CITATIONS, (whole: string) => {
+      if (!cite) return whole;
+      const anchors = whole.match(REF)!.map((ref) => {
+        const target = cite(ref);
+        if (!target || !/^https?:\/\//.test(target.href)) return null;
+        if (!numbers.has(ref)) numbers.set(ref, numbers.size + 1);
+        return `<a class="cite" href="${escape(target.href)}" title="${escape(target.title ?? ref)}" target="_blank" rel="noopener noreferrer">${numbers.get(ref)}</a>`;
+      });
+      return anchors.every(Boolean) ? keep(`<sup class="cites">${anchors.join("")}</sup>`) : whole;
+    })
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>");
+  return html
+    .replace(/\uE001(\d+)\uE001/g, (_, n: string) => links[Number(n)]!)
+    .replace(/\uE000(\d+)\uE000/g, (_, n: string) => codes[Number(n)]!);
+}
+
+if (!customElements.get("acp-chat")) customElements.define("acp-chat", AcpChat);

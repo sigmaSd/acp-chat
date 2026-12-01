@@ -34,6 +34,54 @@ serveTools({ name: "myapp" }, [
 An answer is a stream of events: `text` and `thought` chunks, `tool` calls with their status, `refused`
 (a permission the policy said no to) and `end` with the stop reason. `session.cancel()` stops an answer.
 
+## A chat in a page
+
+Two pieces, no framework:
+
+- **`chatServer`** ([src/server.ts](src/server.ts)): the HTTP routes, as one handler on the web's
+  `Request` / `Response`, for the app's own local server (node:http through a small adapter, Vite's,
+  Electron's…). It starts each agent when first asked for and keeps it for the conversations after.
+- **`<acp-chat>`** ([src/element.ts](src/element.ts)): the panel, a custom element with its own shadow
+  DOM. It has the messages, the answer streaming in, the tool calls, Stop, New chat, and menus for the
+  agent, its model and its effort. Any page can use it, plain HTML or one built with Vite, React or Svelte.
+
+**Model and effort** come from the agent itself: each lists its settings when a conversation opens (ACP
+"session config options"), and the panel offers the ones of kind `model` and `thought_level`, remembered
+per agent in the browser. The model is a list to search (opencode can offer dozens), with **Free only**
+when the agent says which models cost nothing: opencode's catalogue (`opencode api GET /api/model`, as
+medstation reads it), else a name ending in `-free` or `:free`. An agent's spec gives these facts with
+`models()`. Claude offers default, opus, sonnet, haiku… and an effort from low to max;
+Codex its GPT models and an effort from low to ultra; opencode every model of its providers, with an
+effort for the models that have levels (offered once such a model is picked). In code:
+`session.options` and `session.setOption(id, value)`. `chatServer` never lets the page change an agent's
+mode (where its permissions live): its `settings` option names the kinds a page may change.
+
+```ts
+// the app's server
+const chat = chatServer({ agents: [claude({ root }), codex({ root }), opencode({ root })], cwd, setup });
+// in its request handler, before its own routes (null: not a chat route)
+const response = await chat.handle(request);
+```
+
+```html
+<acp-chat endpoint="/chat/" hint="Ask about this patient's file."></acp-chat>
+<script type="module">
+  await import("/chat/element.js"); // served by chatServer; with a build step: import "acp-chat/element"
+  const chat = document.querySelector("acp-chat");
+  chat.cite = (ref) => ({ href: linkFor(ref), title: titleOf(ref) }); // [refs] in answers become links
+  chat.start("They're looking at …", "What is this?"); // a new conversation about something; asks it
+</script>
+```
+
+The page colours it with CSS variables (`--chat-bg`, `--chat-surface`, `--chat-text`, `--chat-muted`,
+`--chat-line`, `--chat-accent`, `--chat-accent-soft`, `--chat-error`), which default to the system's
+light or dark colours. Answers are shown as text with a little Markdown, never as HTML, since the model
+reads text written by others. Links go only to http and https.
+
+`chatServer` doesn't check who's asking: the app's server must, since a chat runs the user's own agents.
+For example, listen on 127.0.0.1 only, check the Host header, and require a token. digest's
+[src/site.ts](../digest/src/site.ts) does all three.
+
 ## Agents
 
 | Agent | How it runs | Install in the app |
@@ -54,9 +102,11 @@ Every one of these is a coding agent with its own shell, file and web tools, and
 1. **Each agent's own settings** ([src/agents.ts](src/agents.ts)):
    - **Claude**: no built-in tools (`tools: []`), only the MCP servers given (`strictMcpConfig`; without
      it the account's connectors appear mid-conversation), no settings files, the app's system prompt.
+     Each session is put in its "default" mode, which asks before every tool call ("auto" doesn't).
    - **Codex**: `CODEX_CONFIG` turns off every tool feature that's on by default (shell, apps, browser and
      computer use, plugins, image generation…), read-only sandbox, no web search. Its `exec` stays, but
-     it's a JavaScript runner that can only call its other tools.
+     it's a JavaScript runner that can only call its other tools. Each session is put in its "read-only"
+     mode (it opens in "agent" mode, which may write in the working folder).
    - **opencode**: every permission denied but the app's tools, no project config, none of the user's
      Claude Code files.
 2. **The permission policy**: every permission request the agent sends is refused unless it's for one of

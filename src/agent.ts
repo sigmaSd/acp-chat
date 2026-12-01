@@ -27,12 +27,38 @@ export type Setup = {
   toolServers: ToolServer[];
 };
 
+/**
+ * A setting an agent offers for a session (ACP's session config options): its model, its effort ("thought
+ * level"), its mode… Each agent lists its own, with its own ids and values.
+ */
+export type SessionOption = {
+  id: string;
+  name: string;
+  /** What kind of setting: "model", "thought_level" (effort), "mode", "speed"… */
+  category: string;
+  current: string;
+  values: { value: string; name: string; description?: string; free?: boolean }[];
+};
+
+/** What an agent knows of one of its models beyond its name: whether it costs nothing to use. */
+export type ModelFacts = { free?: boolean };
+
 /** How to run one kind of agent; src/agents.ts has Claude's, Codex's and opencode's. */
 export type AgentSpec = {
   id: string;
   label: string;
   command: string;
   args?: string[];
+  /**
+   * Settings for every session, by option id, applied as it opens (Codex's read-only mode). One the
+   * agent doesn't offer is skipped; one it offers but refuses fails the session.
+   */
+  sessionOptions?: Record<string, string>;
+  /**
+   * Facts about its models, by model value (opencode's catalogue: which are free). Asked once per agent
+   * process; a failure only means fewer facts.
+   */
+  models?: () => Promise<Record<string, ModelFacts>>;
   /** Environment, session options and where the instructions go, for a given setup. */
   prepare(setup: Setup): {
     env?: Record<string, string>;
@@ -68,6 +94,7 @@ export type StartOptions = {
 
 type SessionUpdate = {
   sessionUpdate: string;
+  configOptions?: unknown[];
   content?: { type: string; text?: string };
   toolCallId?: string;
   title?: string;
@@ -104,6 +131,9 @@ export class Agent {
   #prepared: ReturnType<AgentSpec["prepare"]>;
   #policy: Policy;
   #listeners = new Map<string, (update: SessionUpdate) => void>();
+  #sessions = new Map<string, Session>();
+  /** The spec's model facts, once read; a failed read is tried again with the next session. */
+  #models: Record<string, ModelFacts> | null = null;
   #refusals = new Map<string, (title: string) => void>();
 
   private constructor(
@@ -173,7 +203,7 @@ export class Agent {
   /** A new conversation. */
   async newSession(): Promise<Session> {
     const { setup, cwd } = this.#options;
-    const result = await this.#peer.request<{ sessionId: string }>("session/new", {
+    const result = await this.#peer.request<{ sessionId: string; configOptions?: unknown[] }>("session/new", {
       cwd,
       mcpServers: setup.toolServers.map((server) => ({
         name: server.name,
@@ -184,7 +214,40 @@ export class Agent {
       ...(this.#prepared.sessionMeta ? { _meta: this.#prepared.sessionMeta } : {}),
     });
     const preamble = this.#prepared.instructionsInPrompt ? setup.instructions : "";
-    return new Session(this, result.sessionId, preamble);
+    const session = new Session(
+      this,
+      result.sessionId,
+      preamble,
+      parseOptions(result.configOptions),
+      await this.#modelFacts(),
+    );
+    this.#sessions.set(session.id, session);
+    for (const [id, value] of Object.entries(this.spec.sessionOptions ?? {})) {
+      const option = session.options.find((candidate) => candidate.id === id);
+      if (option && option.current !== value) await session.setOption(id, value);
+    }
+    return session;
+  }
+
+  async #modelFacts(): Promise<Record<string, ModelFacts>> {
+    if (this.#models || !this.spec.models) return this.#models ?? {};
+    try {
+      this.#models = await this.spec.models();
+      return this.#models;
+    } catch (error) {
+      this.#options.log?.(`${this.spec.label}: no model catalogue this time: ${(error as Error).message}`);
+      return {};
+    }
+  }
+
+  /** Forgets a session the app is done with (ACP has no call to close one). */
+  forget(session: Session): void {
+    this.#sessions.delete(session.id);
+  }
+
+  /** False once the agent process has exited (crashed, killed or closed). */
+  get running(): boolean {
+    return this.#process.exitCode === null && this.#process.signalCode === null;
   }
 
   /** Stops the agent process. */
@@ -220,6 +283,9 @@ export class Agent {
   #onNotification(method: string, params: unknown): void {
     if (method !== "session/update") return;
     const { sessionId, update } = params as { sessionId: string; update: SessionUpdate };
+    if (update.sessionUpdate === "config_option_update" && update.configOptions) {
+      this.#sessions.get(sessionId)?._setOptions(parseOptions(update.configOptions));
+    }
     this.#listeners.get(sessionId)?.(update);
   }
 
@@ -248,11 +314,56 @@ export class Session {
   readonly id: string;
   #preamble: string;
   #busy = false;
+  #options: SessionOption[] = [];
+  #models: Record<string, ModelFacts>;
 
-  constructor(agent: Agent, id: string, preamble: string) {
+  constructor(
+    agent: Agent,
+    id: string,
+    preamble: string,
+    options: SessionOption[] = [],
+    models: Record<string, ModelFacts> = {},
+  ) {
     this.agent = agent;
     this.id = id;
     this.#preamble = preamble;
+    this.#models = models;
+    this._setOptions(options);
+  }
+
+  /** The settings the agent offers for this session, with their current values. */
+  get options(): SessionOption[] {
+    return this.#options;
+  }
+
+  /** Changes a setting (a model, an effort…) to one of its values; gives back the settings after. */
+  async setOption(id: string, value: string): Promise<SessionOption[]> {
+    const option = this.#options.find((candidate) => candidate.id === id);
+    if (!option) throw new Error(`${this.agent.spec.label} has no setting "${id}"`);
+    if (!option.values.some((candidate) => candidate.value === value)) {
+      throw new Error(`${this.agent.spec.label}: "${value}" isn't one of ${option.name}'s values`);
+    }
+    const result = await this.agent._request<{ configOptions?: unknown[] }>("session/set_config_option", {
+      sessionId: this.id,
+      configId: id,
+      value,
+    });
+    if (result?.configOptions) this._setOptions(parseOptions(result.configOptions));
+    else option.current = value;
+    return this.#options;
+  }
+
+  /** @internal: the options as the agent sent them, its models marked free where known. */
+  _setOptions(options: SessionOption[]): void {
+    for (const option of options) {
+      if (option.category !== "model") continue;
+      for (const value of option.values) {
+        // the catalogue's word first, else the naming: opencode's "-free", OpenRouter's ":free"
+        const free = this.#models[value.value]?.free ?? (/[:-]free$/i.test(value.value) ? true : undefined);
+        if (free !== undefined) value.free = free;
+      }
+    }
+    this.#options = options;
   }
 
   /** Sends a message; the answer comes as events, ending with `end`. One message at a time per session. */
@@ -308,6 +419,40 @@ export class Session {
   cancel(): void {
     this.agent._notify("session/cancel", { sessionId: this.id });
   }
+}
+
+type RawOption = {
+  id?: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  currentValue?: unknown;
+  options?: RawValue[];
+};
+type RawValue = { value?: string; name?: string; description?: string; group?: string; options?: RawValue[] };
+
+/** ACP's select options, their groups flattened; other kinds (booleans) aren't offered to the app. */
+function parseOptions(raw: unknown[] | undefined): SessionOption[] {
+  const options: SessionOption[] = [];
+  for (const item of (raw ?? []) as RawOption[]) {
+    if (item.type !== "select" || !item.id || typeof item.currentValue !== "string") continue;
+    const values = (item.options ?? [])
+      .flatMap((entry) => entry.options ?? [entry])
+      .filter((entry): entry is RawValue & { value: string } => typeof entry.value === "string")
+      .map((entry) => ({
+        value: entry.value,
+        name: entry.name ?? entry.value,
+        description: entry.description,
+      }));
+    options.push({
+      id: item.id,
+      name: item.name ?? item.id,
+      category: item.category ?? "",
+      current: item.currentValue,
+      values,
+    });
+  }
+  return options;
 }
 
 function toEvent(update: SessionUpdate): ChatEvent | null {

@@ -1,0 +1,220 @@
+// The chat's HTTP routes against the fake agent (what the page's element does: list agents, start a
+// conversation, stream answers, stop one), what they refuse, and the element itself: served as valid
+// JavaScript, and its answer formatting, which must never let the model's text through as HTML.
+
+import { spawnSync } from "node:child_process";
+import { expect, test } from "vite-plus/test";
+import type { AgentSpec, Setup } from "../src/agent.ts";
+import { chatServer, type WireEvent } from "../src/server.ts";
+
+const fakeAgent = new URL("./_fake-agent.ts", import.meta.url).pathname;
+const cwd = new URL(".", import.meta.url).pathname;
+const setup: Setup = { instructions: "Answer about the digest.", toolServers: [] };
+const fake: AgentSpec = {
+  id: "fake",
+  label: "Fake",
+  command: process.execPath,
+  args: [fakeAgent],
+  prepare: () => ({ instructionsInPrompt: false }),
+};
+const missing: AgentSpec = { ...fake, id: "missing", label: "Missing", command: "not-installed" };
+
+function call(path: string, init: { method?: string; json?: unknown; type?: string } = {}): Request {
+  return new Request(`http://127.0.0.1/chat/${path}`, {
+    method: init.method ?? (init.json === undefined ? "GET" : "POST"),
+    headers: init.json === undefined ? {} : { "content-type": init.type ?? "application/json" },
+    body: init.json === undefined ? undefined : JSON.stringify(init.json),
+  });
+}
+
+async function events(response: Response): Promise<WireEvent[]> {
+  return (await response.text())
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as WireEvent);
+}
+
+test("server: agents are listed with whether they're installed; other paths aren't its business", async () => {
+  const server = chatServer({ agents: [fake, missing], cwd, setup });
+  const response = await server.handle(call("agents"));
+  expect(await response!.json()).toEqual({
+    agents: [
+      { id: "fake", label: "Fake", available: true },
+      { id: "missing", label: "Missing", available: false },
+    ],
+  });
+  expect(await server.handle(new Request("http://127.0.0.1/elsewhere"))).toBeNull();
+  server.close();
+});
+
+test("server: a conversation streams its answers, with the context before the first message only", async () => {
+  const server = chatServer({ agents: [fake], cwd, setup });
+  try {
+    const created = await server.handle(
+      call("sessions", { json: { agent: "fake", context: "About hn/1." } }),
+    );
+    const { id, agent } = (await created!.json()) as { id: string; agent: string };
+    expect(agent).toBe("fake 1.0");
+
+    const first = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "show" } })))!,
+    );
+    expect(JSON.parse((first[0] as { text: string }).text).prompt).toBe("About hn/1.\n\nshow");
+    expect(first.at(-1)).toEqual({ type: "end", stopReason: "end_turn" });
+
+    const second = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } })))!,
+    );
+    expect(second).toEqual([
+      { type: "text", text: "Hel" },
+      { type: "text", text: "lo" },
+      { type: "end", stopReason: "end_turn" },
+    ]);
+
+    // a second conversation on the same agent process is its own
+    const other = await server.handle(call("sessions", { json: { agent: "fake" } }));
+    const otherId = ((await other!.json()) as { id: string }).id;
+    const echoed = await events(
+      (await server.handle(call(`sessions/${otherId}/messages`, { json: { text: "show" } })))!,
+    );
+    expect(JSON.parse((echoed[0] as { text: string }).text).prompt).toBe("show");
+
+    expect((await server.handle(call(`sessions/${id}`, { method: "DELETE" })))!.status).toBe(204);
+    expect((await server.handle(call(`sessions/${id}/messages`, { json: { text: "hi" } })))!.status).toBe(
+      404,
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("server: one message at a time; cancel stops the answer, and the next message waits for it", async () => {
+  const server = chatServer({ agents: [fake], cwd, setup });
+  try {
+    const created = await server.handle(call("sessions", { json: { agent: "fake" } }));
+    const { id } = (await created!.json()) as { id: string };
+    const waiting = await server.handle(call(`sessions/${id}/messages`, { json: { text: "wait" } }));
+    const answer = events(waiting!);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const busy = await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } }));
+    expect(busy!.status).toBe(409);
+    expect((await server.handle(call(`sessions/${id}/cancel`, { json: {} })))!.status).toBe(204);
+    // a message right after stopping waits for the agent to confirm, instead of being refused
+    const next = await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } }));
+    expect(next!.status).toBe(200);
+    expect(await answer).toEqual([{ type: "end", stopReason: "cancelled" }]);
+    expect((await events(next!)).at(-1)).toEqual({ type: "end", stopReason: "end_turn" });
+  } finally {
+    server.close();
+  }
+});
+
+test("server: refuses form posts, unknown agents and agents that can't start, with a reason", async () => {
+  const server = chatServer({ agents: [fake, missing], cwd, setup });
+  try {
+    const form = await server.handle(call("sessions", { json: { agent: "fake" }, type: "text/plain" }));
+    expect(form!.status).toBe(415);
+    const unknown = await server.handle(call("sessions", { json: { agent: "nope" } }));
+    expect(unknown!.status).toBe(400);
+    const broken = await server.handle(call("sessions", { json: { agent: "missing" } }));
+    expect(broken!.status).toBe(502);
+    expect(((await broken!.json()) as { error: string }).error).toMatch(/can't start/);
+    expect((await server.handle(call("nothing")))!.status).toBe(404);
+  } finally {
+    server.close();
+  }
+});
+
+test("element: served as JavaScript a browser can load (types stripped, valid syntax)", async () => {
+  const server = chatServer({ agents: [fake], cwd, setup });
+  const response = await server.handle(call("element.js"));
+  expect(response!.headers.get("content-type")).toMatch(/^text\/javascript/);
+  const script = await response!.text();
+  expect(script).toContain('customElements.define("acp-chat"');
+  expect(script).not.toMatch(/cite: Cite/);
+  const check = spawnSync(process.execPath, ["--check", "--input-type=module"], { input: script });
+  expect(check.stderr.toString()).toBe("");
+  expect(check.status).toBe(0);
+  server.close();
+});
+
+test("element: answers are escaped, with a little Markdown, safe links and numbered citations", async () => {
+  // Just enough of a browser for the module to load: the element is never created here.
+  Object.assign(globalThis, {
+    HTMLElement: class {},
+    customElements: { get: () => undefined, define: () => {} },
+  });
+  const { markdown } = await import("../src/element.ts");
+  const cite = (ref: string) =>
+    ref.startsWith("hn/") ? { href: `https://hn.example/${ref}`, title: "A <title>" } : null;
+
+  expect(markdown("<img src=x onerror=alert(1)> **bold** and *it*", null)).toBe(
+    "<p>&lt;img src=x onerror=alert(1)&gt; <strong>bold</strong> and <em>it</em></p>",
+  );
+  expect(markdown("[click](javascript:alert(1)) [ok](https://a.example/x?a=1&b=2)", null)).toBe(
+    '<p>[click](javascript:alert(1)) <a href="https://a.example/x?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">ok</a></p>',
+  );
+  expect(markdown("- one\n- two\n\n1. first\n2. second", null)).toBe(
+    "<ul><li>one</li><li>two</li></ul><ol><li>first</li><li>second</li></ol>",
+  );
+  expect(markdown("```\n<b>x</b>\n```", null)).toBe("<pre><code>&lt;b&gt;x&lt;/b&gt;</code></pre>");
+  expect(markdown("see `a*b*c` here", null)).toBe("<p>see <code>a*b*c</code> here</p>");
+
+  const cited = markdown("Two views [hn/1, hn/2/3] and again [hn/1] [hn/4]; unknown [other/9].", cite);
+  expect(cited).toContain('title="A &lt;title&gt;"');
+  expect(cited.match(/class="cite"[^>]*>(\d)</g)?.map((a) => a.at(-2))).toEqual(["1", "2", "1", "3"]);
+  // one group per place, right after its word: "views¹,²" and "again¹,³"
+  expect(cited).toMatch(
+    /views<sup class="cites"><a [^>]+>1<\/a><a [^>]+>2<\/a><\/sup> and again<sup class="cites"><a [^>]+>1<\/a><a [^>]+>3<\/a><\/sup>;/,
+  );
+  expect(cited).toContain(" unknown [other/9].");
+});
+
+test("server: settings come with a conversation, saved ones are applied, and only model and effort change", async () => {
+  const server = chatServer({ agents: [fake], cwd, setup });
+  try {
+    const created = await server.handle(
+      call("sessions", {
+        json: { agent: "fake", settings: { thought_level: "nope", model: "large", mode: "read-only" } },
+      }),
+    );
+    const { id, settings } = (await created!.json()) as {
+      id: string;
+      settings: { id: string; current: string }[];
+    };
+    // the mode isn't the page's to see or change; an unknown effort is left as it was
+    expect(settings.map((option) => `${option.id}=${option.current}`)).toEqual(["model=large", "effort=low"]);
+
+    const changed = await server.handle(
+      call(`sessions/${id}/settings`, { json: { id: "effort", value: "high" } }),
+    );
+    expect(((await changed!.json()) as { settings: { current: string }[] }).settings[1]!.current).toBe(
+      "high",
+    );
+    const mode = await server.handle(
+      call(`sessions/${id}/settings`, { json: { id: "mode", value: "agent" } }),
+    );
+    expect(mode!.status).toBe(400);
+    const bad = await server.handle(
+      call(`sessions/${id}/settings`, { json: { id: "model", value: "huge" } }),
+    );
+    expect(bad!.status).toBe(400);
+
+    const shown = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "settings" } })))!,
+    );
+    expect(shown[0]).toEqual({ type: "text", text: "model=large effort=high mode=agent" });
+
+    // a saved effort that only the saved model has: the model goes first, so both apply
+    const again = await server.handle(
+      call("sessions", { json: { agent: "fake", settings: { thought_level: "high", model: "large" } } }),
+    );
+    const restored = ((await again!.json()) as { settings: { id: string; current: string }[] }).settings;
+    expect(restored.map((option) => `${option.id}=${option.current}`)).toEqual([
+      "model=large",
+      "effort=high",
+    ]);
+  } finally {
+    server.close();
+  }
+});

@@ -4,11 +4,59 @@
 //   "wait"       answers nothing until cancelled
 //   "die"        exits mid-answer
 //   "show"       answers with what session/new got and the environment it was started with
+//   "settings"   answers with the session's settings (model, effort, mode), as id=value
 //   anything else: echoes it
+// Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
 
 import { RpcPeer } from "../src/rpc.ts";
 
 let lastSession: unknown = null;
+let sessions = 0;
+const settings = new Map<string, Record<string, string>>();
+
+function configOptions(sessionId: string) {
+  const current = settings.get(sessionId)!;
+  return [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      type: "select",
+      currentValue: current.model,
+      options: [
+        { group: "small", name: "Small", options: [{ value: "mini", name: "Mini" }] },
+        { group: "big", name: "Big", options: [{ value: "large", name: "Large", description: "slow" }] },
+      ],
+    },
+    {
+      id: "effort",
+      name: "Effort",
+      category: "thought_level",
+      type: "select",
+      currentValue: current.effort,
+      // like opencode: what efforts there are depends on the model
+      options:
+        current.model === "large"
+          ? [
+              { value: "low", name: "Low" },
+              { value: "high", name: "High" },
+            ]
+          : [{ value: "low", name: "Low" }],
+    },
+    {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: current.mode,
+      options: [
+        { value: "agent", name: "Agent" },
+        { value: "read-only", name: "Read only" },
+      ],
+    },
+    { id: "fast", name: "Fast", category: "speed", type: "boolean", currentValue: false },
+  ];
+}
 let cancelled: (() => void) | null = null;
 
 const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
@@ -17,7 +65,15 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
     if (method === "initialize") return { protocolVersion: 1, agentInfo: { name: "fake", version: "1.0" } };
     if (method === "session/new") {
       lastSession = params;
-      return { sessionId: "s1" };
+      const sessionId = `s${++sessions}`;
+      settings.set(sessionId, { model: "mini", effort: "low", mode: "agent" });
+      return { sessionId, configOptions: configOptions(sessionId) };
+    }
+    if (method === "session/set_config_option") {
+      const current = settings.get(p.sessionId)!;
+      if (!(p.configId in current)) throw new Error(`no option ${p.configId}`);
+      current[p.configId] = p.value;
+      return { configOptions: configOptions(p.sessionId) };
     }
     if (method === "session/prompt") {
       const text: string = p.prompt[0].text;
@@ -57,6 +113,12 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
         say("partial");
         setTimeout(() => process.exit(3), 20);
         return new Promise(() => {});
+      } else if (text.endsWith("settings")) {
+        say(
+          Object.entries(settings.get(p.sessionId)!)
+            .map(([id, value]) => `${id}=${value}`)
+            .join(" "),
+        );
       } else if (text.endsWith("show")) {
         say(JSON.stringify({ session: lastSession, env: process.env.FAKE_ENV ?? null, prompt: text }));
       } else {
