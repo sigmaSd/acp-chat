@@ -2,9 +2,11 @@
 //   vp check   format (Oxfmt), lint (Oxlint) and type-check (TypeScript 7) — at commit (.vite-hooks/pre-commit)
 //   vp lint    lint and type-check, no formatting: while editing
 //   vp test    the tests (Vitest), tests/*.test.ts
+//   vp pack    what npm ships: dist/index.js, tools.js, element.js and their types (Node won't strip types
+//              inside node_modules). The element is one file, so chatServer serves it as it is.
 //
-// Nothing is built: apps use the TypeScript sources through a pnpm `link:` (Node strips the types, since a
-// linked package resolves to its real folder, outside node_modules). Publishing will add `vp pack`.
+// Apps linked to this folder (pnpm `link:`) use the TypeScript sources: package.json's exports point at
+// src/, and publishConfig's at dist/ for the published package.
 
 import { defineConfig } from "vite-plus";
 
@@ -18,6 +20,15 @@ export default defineConfig({
     options: { typeAware: true, typeCheck: true },
   },
   staged: { "*": "vp check --fix" },
+  pack: {
+    entry: { index: "src/index.ts", tools: "src/tools.ts", element: "src/element.ts" },
+    outDir: "dist",
+    format: "esm",
+    platform: "node",
+    target: "node24",
+    clean: true,
+    dts: true,
+  },
   test: {
     root: new URL(".", import.meta.url).pathname,
     include: ["tests/*.test.ts"],

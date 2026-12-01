@@ -1,18 +1,59 @@
 {
-  "name": "acp-chat",
+  "name": "@sigmasd/acp-chat",
   "version": "0.1.0",
-  "private": true,
-  "description": "Chat with any ACP agent (Claude, Codex, opencode) from a Node app, locked down to the app's own read-only tools.",
-  "license": "GPL-3.0-or-later",
-  "author": "sigma",
+  "description": "A chat with Claude, Codex or opencode for any web app: the <acp-chat> panel and its server routes, through the Agent Client Protocol, the agent limited to the app's own tools.",
+  "keywords": [
+    "acp",
+    "agent-client-protocol",
+    "chat",
+    "claude",
+    "codex",
+    "mcp",
+    "opencode",
+    "web-component"
+  ],
+  "homepage": "https://sigmasd.github.io/acp-chat/",
+  "bugs": "https://github.com/sigmaSd/acp-chat/issues",
+  "license": "MIT",
+  "author": "sigmaSd",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sigmaSd/acp-chat.git"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./tools": "./src/tools.ts",
     "./element": "./src/element.ts"
   },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./dist/index.mjs"
+      },
+      "./tools": {
+        "types": "./dist/tools.d.mts",
+        "default": "./dist/tools.mjs"
+      },
+      "./element": {
+        "types": "./dist/element.d.mts",
+        "default": "./dist/element.mjs"
+      }
+    },
+    "access": "public"
+  },
+  "scripts": {
+    "prepack": "vp pack"
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "happy-dom": "^21.0.4",
     "typescript": "^7.0.2",
     "vite-plus": "catalog:"
   },

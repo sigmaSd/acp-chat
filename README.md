@@ -4,8 +4,14 @@ Chat with Claude, Codex or opencode from a Node app, through the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), with the agent limited to the app's own
 tools. The app uses your subscriptions through the agents themselves; no model API keys.
 
+```
+npm install @sigmasd/acp-chat
+```
+
+Website: https://sigmasd.github.io/acp-chat/ · releases and their notes: [docs/releases](docs/releases).
+
 ```ts
-import { Agent, claude } from "acp-chat";
+import { Agent, claude } from "@sigmasd/acp-chat";
 
 const agent = await Agent.start(claude({ root: appFolder }), {
   cwd: emptyFolder,
@@ -24,7 +30,7 @@ The tools are a small script of the app's own, served over MCP:
 
 ```ts
 // app/chat-tools.ts
-import { serveTools } from "acp-chat/tools";
+import { serveTools } from "@sigmasd/acp-chat/tools";
 
 serveTools({ name: "myapp" }, [
   { name: "lookup", description: "…", input: { id: { type: "string" } }, run: ({ id }) => find(String(id)) },
@@ -66,7 +72,7 @@ const response = await chat.handle(request);
 ```html
 <acp-chat endpoint="/chat/" hint="Ask about this patient's file."></acp-chat>
 <script type="module">
-  await import("/chat/element.js"); // served by chatServer; with a build step: import "acp-chat/element"
+  await import("/chat/element.js"); // served by chatServer; with a build step: import "@sigmasd/acp-chat/element"
   const chat = document.querySelector("acp-chat");
   chat.cite = (ref) => ({ href: linkFor(ref), title: titleOf(ref) }); // [refs] in answers become links
   chat.start("They're looking at …", "What is this?"); // a new conversation about something; asks it
@@ -97,7 +103,7 @@ A page the user moves around in can say more, as it goes:
   here is a local Whisper, so no one's voice leaves the computer:
 
   ```ts
-  import { whisper } from "acp-chat";
+  import { whisper } from "@sigmasd/acp-chat";
   chatServer({ …, transcribe: whisper({ model: "…/ggml-large-v3-turbo-q5_0.bin", prompt: "words to expect" }) });
   ```
 
@@ -159,8 +165,7 @@ have. Off by default: a web page can hold instructions for the model.
 one, so a long context isn't sent again with every question.
 
 `chatServer` doesn't check who's asking: the app's server must, since a chat runs the user's own agents.
-For example, listen on 127.0.0.1 only, check the Host header, and require a token. digest's
-[src/site.ts](../digest/src/site.ts) does all three.
+For example, listen on 127.0.0.1 only, check the Host header, and require a token.
 
 ## Agents
 
@@ -199,8 +204,8 @@ Every one of these is a coding agent with its own shell, file and web tools, and
 New agent versions add tools, so check after updating an adapter or an agent:
 
 ```
-node tools/probe.ts --root ~/dev/digest            # all three; or name some: claude codex
-node tools/probe.ts --root ~/dev/digest --model opencode/big-pickle opencode   # opencode, a free model
+node tools/probe.ts --root path/to/your-app        # all three; or name some: claude codex
+node tools/probe.ts --root path/to/your-app --model opencode/big-pickle opencode   # opencode, a free model
 ```
 
 It gives each agent one harmless tool, then asks it to list everything it can call, read a file, fetch a
@@ -209,7 +214,19 @@ web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, cod
 
 ## Using it from an app
 
-Until it's published, link it: `pnpm add link:../acp-chat`. A linked package resolves to this folder,
-outside `node_modules`, so Node runs the TypeScript as is.
+`npm install @sigmasd/acp-chat` (Node 24.11 or later), and the agents you want beside it: the adapters
+`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`, opencode on the PATH. The
+package is built JavaScript with its types (`vp pack`, dist/); `chatServer` serves the panel as one file.
 
-`vp lint`, `vp test` (against a fake agent, [tests/_fake-agent.ts](tests/_fake-agent.ts)).
+Working on acp-chat itself, an app can link this folder instead (`pnpm add acp-chat@link:../acp-chat`): a
+linked package resolves outside `node_modules`, so Node runs the TypeScript sources as they are.
+
+`vp lint`, `vp test` (against a fake agent, [tests/_fake-agent.ts](tests/_fake-agent.ts), and the panel in
+a fake DOM, [tests/element.test.ts](tests/element.test.ts)).
+
+## Releases
+
+Each version's notes are written by hand in [docs/releases](docs/releases) (`v<version>.md`). To release:
+write the notes, bump `version` in package.json, commit, then `git tag v<version> && git push --tags`. The
+Release workflow checks and tests it, publishes it to npm (trusted publishing, no token stored), and makes
+the GitHub release with those notes; it refuses a tag without notes.

@@ -1,0 +1,59 @@
+# A v* tag (v0.1.0, matching package.json's version): checked and tested, published to npm, and a GitHub
+# release made with the notes written by hand for it (docs/releases/<tag>.md): no notes, no release.
+#
+# npm trusts this workflow (trusted publishing: npmjs.com → @sigmasd/acp-chat → Settings → Trusted Publisher:
+# GitHub Actions, sigmaSd/acp-chat with that capital S, release.yml), so no npm token is stored and no 2FA is
+# asked; the package gets provenance pointing at this run. A version already on npm (the first one, published
+# by hand before trusted publishing could be set up) isn't published again.
+#
+# To release: write docs/releases/v<version>.md, bump "version" in package.json, commit, then
+# `git tag v<version> && git push --tags`.
+# Actions are pinned by commit (supply-chain safety), with their version in a comment.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write # the GitHub release
+  id-token: write # the short-lived OIDC token npm checks instead of a password
+concurrency:
+  group: release-${{ github.ref }}
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 (pnpm version: package.json packageManager)
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          # no registry-url: it writes an .npmrc whose token is ${NODE_AUTH_TOKEN}, unset here, which can keep
+          # npm from trying trusted publishing (OIDC); npm's default registry is the public one anyway
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: The tag is package.json's version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, package.json $version"; exit 1; }
+      - name: The release notes, written by hand
+        run: node tools/release-notes.ts "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - run: pnpm exec vp check
+      - run: pnpm exec vp test
+      # pnpm pack runs `vp pack` (prepack) and puts publishConfig's exports (dist/) in the package
+      - run: pnpm pack --pack-destination "$RUNNER_TEMP"
+      - name: Publish to npm (trusted publishing needs npm 11.5.1 or later; Node 24 ships 11.19)
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is on npm already"
+          else
+            npm publish "$RUNNER_TEMP"/*.tgz --access public
+          fi
+      - name: The GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/*.tgz \
+            --title "acp-chat ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"

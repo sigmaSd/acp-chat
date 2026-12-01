@@ -1,0 +1,182 @@
+// Dictation in the panel (element.ts): a microphone beside Send, when chatServer can write speech down
+// (`transcribe`). A press records (a ring follows the voice), a second press or Esc ends it, and what was said
+// is put in the message box where the cursor is, not sent: the user reads it first.
+
+import { MIC_ICON, STOP_ICON } from "./icons.ts";
+import { problem } from "./http.ts";
+import type { Say } from "./types.ts";
+
+/** A dictation's longest: a message, not a lecture (and the server takes 10 MB at most). */
+const MAX_RECORDING_S = 120;
+
+/** What dictation needs from the panel. */
+export type DictationHost = {
+  root: ShadowRoot;
+  input: HTMLTextAreaElement;
+  say: Say;
+  note(text: string): void;
+  url(path: string): string;
+};
+
+export class Dictation {
+  #host: DictationHost;
+
+  constructor(host: DictationHost) {
+    this.#host = host;
+  }
+
+  /** The recording in progress: Esc or the button's second press ends it. */
+  #recording: {
+    recorder: MediaRecorder;
+    stream: MediaStream;
+    chunks: Blob[];
+    started: number;
+    tick: ReturnType<typeof setInterval>;
+    audio: AudioContext | null;
+    cancelled: boolean;
+  } | null = null;
+
+  /** Shows the microphone (the server writes speech down) and listens to it. */
+  offer(): void {
+    const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
+    mic.hidden = false;
+    this.#drawMicrophone();
+    mic.addEventListener("click", () => {
+      if (mic.classList.contains("working")) return;
+      if (this.#recording) this.#endRecording(false);
+      else void this.#record();
+    });
+    this.#host.root.addEventListener("keydown", (event) => {
+      if ((event as KeyboardEvent).key === "Escape" && this.#recording) {
+        event.preventDefault();
+        this.#endRecording(true);
+      }
+    });
+  }
+
+  #drawMicrophone(state: "idle" | "recording" | "working" = "idle", seconds = 0): void {
+    const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
+    mic.classList.toggle("recording", state === "recording");
+    mic.classList.toggle("working", state === "working");
+    mic.innerHTML = state === "recording" ? STOP_ICON : MIC_ICON;
+    if (state === "recording") {
+      const time = mic.appendChild(document.createElement("span"));
+      time.className = "time";
+      time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    }
+    mic.title = this.#host.say(
+      state === "recording" ? "dictateStop" : state === "working" ? "transcribing" : "dictate",
+    );
+    mic.setAttribute("aria-label", mic.title);
+    mic.setAttribute("aria-pressed", String(state === "recording"));
+  }
+
+  /** Starts recording from the microphone (the browser asks the first time). */
+  async #record(): Promise<void> {
+    if (!isSecureContext) {
+      this.#host.note(this.#host.say("needsSecurePage"));
+      return;
+    }
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      this.#host.note(this.#host.say("noMicrophone", { error: (error as Error).message }));
+      return;
+    }
+    const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm"].find((candidate) =>
+      MediaRecorder.isTypeSupported(candidate),
+    );
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const chunks: Blob[] = [];
+    recorder.addEventListener("dataavailable", (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    });
+    // how loud: a ring around the button that follows the voice
+    let audio: AudioContext | null = null;
+    let level: AnalyserNode | null = null;
+    try {
+      audio = new AudioContext();
+      level = audio.createAnalyser();
+      level.fftSize = 256;
+      audio.createMediaStreamSource(stream).connect(level);
+    } catch {
+      audio = null; // no meter, the recording still works
+    }
+    const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
+    const samples = new Uint8Array(128);
+    const started = Date.now();
+    const tick = setInterval(() => {
+      const seconds = Math.floor((Date.now() - started) / 1000);
+      if (seconds >= MAX_RECORDING_S) return this.#endRecording(false);
+      if (level) {
+        level.getByteTimeDomainData(samples);
+        const peak = samples.reduce((top, sample) => Math.max(top, Math.abs(sample - 128)), 0) / 128;
+        mic.style.setProperty("--level", peak.toFixed(2));
+      }
+      const time = mic.querySelector(".time");
+      if (time) time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    }, 100);
+    this.#recording = { recorder, stream, chunks, started, tick, audio, cancelled: false };
+    recorder.addEventListener(
+      "stop",
+      () => void this.#recorded(recorder.mimeType || type || "audio/webm", chunks),
+    );
+    recorder.start();
+    this.#drawMicrophone("recording");
+  }
+
+  /** Stops recording: cancelled (Esc), nothing more; else the speech goes to be written down. */
+  #endRecording(cancel: boolean): void {
+    const recording = this.#recording;
+    if (!recording) return;
+    recording.cancelled = cancel;
+    clearInterval(recording.tick);
+    for (const track of recording.stream.getTracks()) track.stop();
+    void recording.audio?.close().catch(() => {});
+    if (recording.recorder.state !== "inactive") recording.recorder.stop();
+    this.#host.root.querySelector<HTMLElement>(".mic")!.style.removeProperty("--level");
+    if (cancel) {
+      this.#recording = null;
+      this.#drawMicrophone();
+    }
+  }
+
+  /** The recording, written down by the server, put in the box where the cursor is (not sent). */
+  async #recorded(type: string, chunks: Blob[]): Promise<void> {
+    const recording = this.#recording;
+    this.#recording = null;
+    if (!recording || recording.cancelled || chunks.length === 0) {
+      this.#drawMicrophone();
+      return;
+    }
+    this.#drawMicrophone("working");
+    try {
+      const response = await fetch(this.#host.url("transcribe"), {
+        method: "POST",
+        headers: { "content-type": type },
+        body: new Blob(chunks, { type }),
+      });
+      if (!response.ok) throw new Error(await problem(response));
+      const { text } = (await response.json()) as { text: string };
+      if (text) this.#insert(text);
+    } catch (error) {
+      this.#host.note(this.#host.say("couldntTranscribe", { error: (error as Error).message }));
+    } finally {
+      this.#drawMicrophone();
+    }
+  }
+
+  /** Text put in the message box at the cursor, spaced from what's around it. */
+  #insert(text: string): void {
+    const box = this.#host.input;
+    const start = box.selectionStart ?? box.value.length;
+    const end = box.selectionEnd ?? start;
+    const before = box.value.slice(0, start);
+    const after = box.value.slice(end);
+    const piece = `${before && !/\s$/.test(before) ? " " : ""}${text}${after && !/^\s/.test(after) ? " " : ""}`;
+    box.setRangeText(piece, start, end, "end");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    box.focus();
+  }
+}

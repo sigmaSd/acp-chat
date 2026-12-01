@@ -141,6 +141,14 @@ test("element: served as JavaScript a browser can load (types stripped, valid sy
   expect(check.status).toBe(0);
   // and the words it imports, from beside it
   expect(script).toContain('from "./strings.ts"');
+  // its parts too, each valid JavaScript; nothing else of the library's sources
+  for (const part of ["panel/answer.ts", "panel/history.ts", "panel/markdown.ts", "panel/models.ts"]) {
+    const code = await (await server.handle(call(part)))!.text();
+    expect(spawnSync(process.execPath, ["--check", "--input-type=module"], { input: code }).status).toBe(0);
+  }
+  expect((await server.handle(call("panel/nothing.ts")))!.status).toBe(404);
+  expect((await server.handle(call("server.ts")))!.status).toBe(404);
+  expect((await server.handle(call("panel/../server.ts")))!.status).toBe(404);
   const words = await (await server.handle(call("strings.ts")))!.text();
   expect(words).toContain("Gratuits seulement");
   expect(spawnSync(process.execPath, ["--check", "--input-type=module"], { input: words }).status).toBe(0);
@@ -153,7 +161,7 @@ test("element: answers are escaped, with a little Markdown, safe links and numbe
     HTMLElement: class {},
     customElements: { get: () => undefined, define: () => {} },
   });
-  const { markdown } = await import("../src/element.ts");
+  const { markdown } = await import("../src/panel/markdown.ts");
   const cite = (ref: string) =>
     ref.startsWith("hn/") ? { href: `https://hn.example/${ref}`, title: "A <title>" } : null;
 
@@ -187,7 +195,7 @@ test("element: answers are escaped, with a little Markdown, safe links and numbe
 });
 
 test("element: the page's words become links as written; right-to-left text runs right to left", async () => {
-  const { markdown } = await import("../src/element.ts");
+  const { markdown } = await import("../src/panel/markdown.ts");
   const refs = {
     pattern: /\b\d{1,3}:\d{1,3}\b/,
     link: (ref: string) => (ref.startsWith("0:") ? null : { href: `#v=${ref}`, title: `verse ${ref}` }),
@@ -227,7 +235,7 @@ test("element: an Arabic paragraph and list run right to left, their Arabic flow
 });
 
 test("element: tables, set apart even right after a line of text; anything else with bars stays text", async () => {
-  const { markdown } = await import("../src/element.ts");
+  const { markdown } = await import("../src/panel/markdown.ts");
   expect(markdown("Compare:\n| | A | B |\n|---|:--:|---|\n| Verb | **x** | y \\| z |\nAfter.", null)).toBe(
     '<p dir="ltr">Compare:</p><div class="table"><table><thead><tr><th dir="ltr"></th><th dir="ltr">A</th><th dir="ltr">B</th></tr></thead>' +
       '<tbody><tr><td dir="ltr">Verb</td><td dir="ltr"><strong>x</strong></td><td dir="ltr">y | z</td></tr></tbody></table></div>' +
@@ -242,7 +250,7 @@ test("element: tables, set apart even right after a line of text; anything else 
 });
 
 test("element: a vocalized right-to-left line is a quote of its own; prose stays in the paragraph", async () => {
-  const { markdown } = await import("../src/element.ts");
+  const { markdown } = await import("../src/panel/markdown.ts");
   // a vocalized sentence (not scripture: any vocalized text is laid out the same)
   const vocalized =
     "\u0630\u064E\u0647\u064E\u0628\u064E \u0627\u0644\u0648\u064E\u0644\u064E\u062F\u064F \u0625\u0650\u0644\u064E\u0649 \u0627\u0644\u0645\u064E\u062F\u0652\u0631\u064E\u0633\u064E\u0629\u0650";
@@ -326,7 +334,13 @@ test("server: speech to text only with an engine, audio only, 10 MB at most; the
     expect(await flag(plain)).toBe(false);
     expect(await flag(speaking)).toBe(true);
     const post = (server: typeof plain, body: BodyInit, type: string) =>
-      server.handle(new Request("http://127.0.0.1/chat/transcribe", { method: "POST", headers: { "content-type": type }, body }));
+      server.handle(
+        new Request("http://127.0.0.1/chat/transcribe", {
+          method: "POST",
+          headers: { "content-type": type },
+          body,
+        }),
+      );
 
     expect((await post(plain, new Uint8Array(10), "audio/webm"))!.status).toBe(404);
     const ok = await post(speaking, new Uint8Array(1234), "audio/webm;codecs=opus");
@@ -351,19 +365,45 @@ test("whisper: starts whisper.cpp's server on first use, sends it the speech as 
   const model = join(folder, "ggml-test.bin");
   writeFileSync(model, "");
   const server = join(folder, "whisper-server");
-  writeFileSync(server, `#!/bin/sh\nexec "${process.execPath}" "${new URL("./_fake-whisper.ts", import.meta.url).pathname}" "$@"\n`);
+  writeFileSync(
+    server,
+    `#!/bin/sh\nexec "${process.execPath}" "${new URL("./_fake-whisper.ts", import.meta.url).pathname}" "$@"\n`,
+  );
   chmodSync(server, 0o755);
   // a second of tone, as a browser would record it (opus in webm), made by ffmpeg
-  const speech = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libopus", "-f", "webm", "pipe:1"], { maxBuffer: 1 << 24 }).stdout;
+  const speech = spawnSync(
+    "ffmpeg",
+    [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "sine=frequency=440:duration=1",
+      "-c:a",
+      "libopus",
+      "-f",
+      "webm",
+      "pipe:1",
+    ],
+    { maxBuffer: 1 << 24 },
+  ).stdout;
   const engine = whisper({ model, command: server, language: "ar", prompt: "tafsir" });
   try {
     expect(speech.length).toBeGreaterThan(100);
-    expect(await engine(new Uint8Array(speech), "audio/webm")).toBe("wav=true model=ggml-test.bin language=ar prompt=tafsir");
+    expect(await engine(new Uint8Array(speech), "audio/webm")).toBe(
+      "wav=true model=ggml-test.bin language=ar prompt=tafsir",
+    );
     // the server is kept: a second one goes to the same
     expect(await engine(new Uint8Array(speech), "audio/webm")).toContain("wav=true");
     await expect(engine(new Uint8Array([1, 2, 3]), "audio/webm")).rejects.toThrow(/ffmpeg/);
-    await expect(whisper({ model: join(folder, "none.bin"), command: server })(new Uint8Array(speech), "audio/webm")).rejects.toThrow(/no Whisper model/);
-    await expect(whisper({ model, command: join(folder, "absent") })(new Uint8Array(speech), "audio/webm")).rejects.toThrow(/isn't installed/);
+    await expect(
+      whisper({ model: join(folder, "none.bin"), command: server })(new Uint8Array(speech), "audio/webm"),
+    ).rejects.toThrow(/no Whisper model/);
+    await expect(
+      whisper({ model, command: join(folder, "absent") })(new Uint8Array(speech), "audio/webm"),
+    ).rejects.toThrow(/isn't installed/);
   } finally {
     engine.close();
     rmSync(folder, { recursive: true, force: true });

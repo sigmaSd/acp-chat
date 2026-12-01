@@ -1,0 +1,202 @@
+// @vitest-environment happy-dom
+//
+// The <acp-chat> panel itself, in a fake DOM (happy-dom), against the real chatServer and the fake agent: the
+// page's fetch goes straight to chatServer.handle. What a page sees: its words (French from `lang`), a
+// question and its answer streaming in, tool calls in the page's words, cards drawn by the page and saved
+// with the chat, the "answering" and "send" events, and the History.
+
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, expect, test } from "vite-plus/test";
+import type { AgentSpec, Setup } from "../src/agent.ts";
+import type { AcpChat, ToolEvent } from "../src/element.ts";
+import { chatServer, type ChatServer } from "../src/server.ts";
+
+// Node's own paths: happy-dom's URL stands in for the global one here
+const cwd = dirname(fileURLToPath(import.meta.url));
+const fakeAgent = join(cwd, "_fake-agent.ts");
+const setup: Setup = { instructions: "Answer.", toolServers: [] };
+const fake: AgentSpec = {
+  id: "fake",
+  label: "Fake",
+  command: process.execPath,
+  args: [fakeAgent],
+  prepare: () => ({ instructionsInPrompt: false }),
+};
+
+let server: ChatServer;
+let store: string;
+
+beforeEach(async () => {
+  const cache = join(cwd, "..", "node_modules", ".cache");
+  mkdirSync(cache, { recursive: true });
+  store = mkdtempSync(join(cache, "acp-chat-element-"));
+  server = chatServer({ agents: [fake], cwd, setup, store });
+  // the page's requests go to the server as they would over HTTP
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input.toString(), "http://127.0.0.1/");
+    const response = await server.handle(new Request(url, init as RequestInit));
+    return response ?? new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  await import("../src/element.ts");
+});
+
+afterEach(() => {
+  server?.close();
+  document.body.replaceChildren();
+  rmSync(store, { recursive: true, force: true });
+});
+
+/** The panel in the page, its agents loaded. */
+async function panel(attributes: Record<string, string> = {}, lang = "en"): Promise<AcpChat> {
+  const page = document.createElement("div");
+  page.lang = lang;
+  const chat = document.createElement("acp-chat") as AcpChat;
+  chat.setAttribute("endpoint", "/chat/");
+  for (const [name, value] of Object.entries(attributes)) chat.setAttribute(name, value);
+  page.append(chat);
+  document.body.append(page);
+  await until(() => chat.shadowRoot!.querySelector("select.agents option") !== null);
+  return chat;
+}
+
+async function until(done: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const $ = (chat: AcpChat, selector: string) => chat.shadowRoot!.querySelector<HTMLElement>(selector);
+const $$ = (chat: AcpChat, selector: string) => [...chat.shadowRoot!.querySelectorAll<HTMLElement>(selector)];
+
+test("panel: its words in the page's language, the page's own changes on top", async () => {
+  const chat = await panel({}, "fr");
+  expect($(chat, ".send")!.getAttribute("aria-label") ?? $(chat, ".send")!.title).toMatch(/Envoyer/);
+  expect($(chat, "textarea")!.getAttribute("placeholder")).toMatch(/Votre question/);
+  chat.strings = { placeholder: "Une question sur ce patient…" };
+  expect($(chat, "textarea")!.getAttribute("placeholder")).toBe("Une question sur ce patient…");
+  const english = await panel({ hint: "Ask about this page." });
+  expect($(english, ".hint")!.textContent).toBe("Ask about this page.");
+});
+
+test("panel: a question and its answer as it streams; the label shown, the events in order", async () => {
+  const chat = await panel();
+  const answering: boolean[] = [];
+  chat.addEventListener("answering", (event) => answering.push((event as CustomEvent<boolean>).detail));
+  await chat.send("hello", { label: "Say hello" });
+  const mine = $(chat, ".user")!;
+  expect(mine.textContent).toBe("Say hello");
+  expect(mine.title).toBe("hello"); // what was sent, in its tooltip
+  expect($(chat, ".agent .text")!.textContent).toBe("Hello");
+  expect(answering).toEqual([true, false]);
+  expect(chat.empty).toBe(false);
+  // copy buttons on both
+  expect($$(chat, ".copy")).toHaveLength(2);
+});
+
+test("panel: a typed message fires a cancelable send event, which the page may take over", async () => {
+  const chat = await panel();
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  let taken = "";
+  chat.addEventListener("send", (event) => {
+    taken = (event as CustomEvent<{ text: string }>).detail.text;
+    event.preventDefault();
+  });
+  box.value = "with my pages";
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(taken).toBe("with my pages");
+  expect(box.value).toBe(""); // emptied either way
+  expect($(chat, ".user")).toBeNull(); // not sent by the panel
+});
+
+test("panel: tool calls in the page's words; one the page hides isn't shown", async () => {
+  const chat = await panel();
+  const seen: ToolEvent[] = [];
+  chat.addEventListener("tool", (event) => seen.push((event as CustomEvent<ToolEvent>).detail));
+  chat.describeTool = (tool) =>
+    tool.title.includes("sql")
+      ? ""
+      : tool.title.includes("thread")
+        ? `🧵 Thread ${String(tool.input?.ref)}`
+        : null;
+  await chat.send("calls");
+  const lines = $$(chat, ".tools li");
+  expect(lines.map((line) => [line.hidden, line.querySelector("summary")!.textContent])).toEqual([
+    [false, "✓ 🧵 Thread hn/1"],
+    [true, "✓ digest: sql SELECT 1"],
+  ]);
+  // what the tool answered, when the line is opened
+  expect(lines[0]!.querySelector(".call")!.textContent).toContain("the thread");
+  expect(seen.at(-1)).toMatchObject({ status: "completed" });
+});
+
+test("panel: the app's cards are drawn by the page, live, and what's done with them is saved", async () => {
+  const chat = await panel();
+  const drawn: { live: boolean; data: unknown }[] = [];
+  let update: ((data: unknown, said?: string) => Promise<void>) | null = null;
+  chat.renderApp = (data, context) => {
+    drawn.push({ live: context.live, data });
+    update = (changed, said) => context.update(changed, said);
+    const card = document.createElement("div");
+    card.className = "card-from-page";
+    card.textContent = (data as { title: string }).title;
+    return card;
+  };
+  chat.styles = ".card-from-page { color: green; }";
+  const asking = chat.send("wait");
+  // saved as soon as it's asked
+  let id = "";
+  await until(() => {
+    void fetch("/chat/chats")
+      .then((response) => response.json())
+      .then((body: { chats: { id: string; answering: boolean }[] }) => {
+        if (body.chats[0]?.answering) id = body.chats[0].id;
+      });
+    return id !== "";
+  });
+  expect(server.show(id, { title: "A proposal" }, "A proposal — not applied")).toBe(true);
+  await until(() => $(chat, ".card-from-page") !== null);
+  chat.stop();
+  await asking;
+  expect(drawn).toEqual([{ live: true, data: { title: "A proposal" } }]);
+  expect($(chat, ".app .card-from-page")!.textContent).toBe("A proposal");
+  expect(chat.shadowRoot!.textContent).toContain(".card-from-page { color: green; }");
+
+  await update!({ title: "A proposal", applied: true }, "A proposal — applied");
+  const { chat: saved } = await (await fetch(`/chat/chats/${id}`)).json();
+  expect(saved.messages[1].parts).toContainEqual(
+    expect.objectContaining({ app: { title: "A proposal", applied: true }, said: "A proposal — applied" }),
+  );
+
+  // opened again from the History: drawn again, not live, with what was done
+  drawn.length = 0;
+  chat.start();
+  await chat.openChat(id);
+  expect(drawn).toEqual([{ live: false, data: { title: "A proposal", applied: true } }]);
+});
+
+test("panel: the History lists the chats, only those about the same thing with history=about", async () => {
+  const chat = await panel({ history: "about" });
+  chat.start("", undefined, { key: "patient-1", label: "Patient 1" });
+  await chat.send("first patient");
+  chat.start("", undefined, { key: "patient-2", label: "Patient 2" });
+  await chat.send("second patient");
+  await chat.showHistory();
+  expect($(chat, ".past")!.hidden).toBe(false);
+  expect($(chat, "form")!.hidden).toBe(true); // the message box belongs to the chat
+  expect($$(chat, ".past li .title").map((title) => title.textContent)).toEqual(["second patient"]);
+  // Back: the chat again
+  $(chat, ".past-head .icon")!.click();
+  expect($(chat, ".past")!.hidden).toBe(true);
+  expect($(chat, "form")!.hidden).toBe(false);
+
+  const all = await panel();
+  await all.showHistory();
+  expect($$(all, ".past li .title").map((title) => title.textContent)).toEqual([
+    "second patient",
+    "first patient",
+  ]);
+});

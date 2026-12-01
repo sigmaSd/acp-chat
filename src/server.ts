@@ -6,8 +6,8 @@
 //   GET    <prefix>agents                   the agents, and whether each is installed; whether speech to text is on
 //   POST   <prefix>transcribe               audio (audio/*, 10 MB at most) → {text}: speech to text (with a
 //                                            `transcribe` engine); the audio is never kept
-//   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step (and
-//          <prefix>strings.ts               its words, which it imports)
+//   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step (and the
+//          <prefix>strings.ts, panel/*.ts   modules it imports: its words, its parts)
 //   POST   <prefix>sessions                 {agent, context?, settings?, about?} → {id, agent, settings}: a new
 //                                            conversation, with the settings the page may change
 //   POST   <prefix>sessions/<id>/open       → {id, agent, settings, resumed}: a saved one, ready to go on
@@ -314,7 +314,8 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (method !== "POST") return failure(405, "POST");
       // audio only: a page from another site can't send that without CORS, which this never grants
       const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-      if (!/^audio\/[\w.+-]+$/.test(type)) return failure(415, "send audio (audio/webm, audio/ogg, audio/wav…)");
+      if (!/^audio\/[\w.+-]+$/.test(type))
+        return failure(415, "send audio (audio/webm, audio/ogg, audio/wav…)");
       const audio = await bytes(request, MAX_AUDIO);
       if (audio === null) return failure(413, `${MAX_AUDIO / 1024 / 1024} MB of audio at most`);
       if (audio.length === 0) return failure(400, "no audio");
@@ -325,8 +326,11 @@ export function chatServer(options: ChatServerOptions): ChatServer {
         return failure(502, (error as Error).message);
       }
     }
-    if (method === "GET" && (path === "element.js" || path === "strings.ts")) {
-      return new Response(script(path === "element.js" ? "element.ts" : "strings.ts"), {
+    const module = path === "element.js" ? "element.ts" : PAGE_MODULE.test(path) ? path : null;
+    if (method === "GET" && module) {
+      const code = script(module);
+      if (code === null) return failure(404, "no such module");
+      return new Response(code, {
         headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-cache" },
       });
     }
@@ -774,11 +778,30 @@ function failure(status: number, message: string): Response {
 
 const scripts = new Map<string, string>();
 
-/** One of the page's files (element.ts, strings.ts) as JavaScript: its types stripped by Node itself, once. */
-function script(file: string): string {
+/** The element's own modules, as it imports them (nothing else under src/ is served). */
+const PAGE_MODULE = /^(?:strings|panel\/[a-z]+)\.ts$/;
+
+/**
+ * One of the page's files (element.ts and the modules it imports) as JavaScript: its types stripped by Node
+ * itself, once. Null when there's no such file.
+ */
+function script(file: string): string | null {
   let code = scripts.get(file);
   if (code === undefined) {
-    const source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    let source: string;
+    try {
+      source = readFileSync(new URL(`./${file}`, import.meta.url), "utf8");
+    } catch {
+      // the published package: the element built into one file beside this one (vp pack), served as it is
+      if (file !== "element.ts") return null;
+      try {
+        code = readFileSync(new URL("./element.mjs", import.meta.url), "utf8");
+      } catch {
+        return null;
+      }
+      scripts.set(file, code);
+      return code;
+    }
     // stripTypeScriptTypes is still marked experimental (Node 24–26) and warns on first use; the warning
     // would only confuse the app's log, so it's silenced for this one call.
     const warn = process.emitWarning.bind(process);

@@ -1,0 +1,172 @@
+/* acp-chat's website (site/index.html): light and dark from the system, like the other project sites. */
+:root {
+  --bg: #f5f3ee;
+  --panel: #ffffff;
+  --code: #efece5;
+  --line: #dcd8ce;
+  --text: #1f1e1c;
+  --muted: #68655e;
+  --accent: #1f66b3;
+  --accent-soft: #e3eefa;
+  --on-accent: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --panel: #222220;
+    --code: #2a2a27;
+    --line: #3a3936;
+    --text: #eeede8;
+    --muted: #a5a39c;
+    --accent: #7fb4ec;
+    --accent-soft: #17304b;
+    --on-accent: #0b1620;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font:
+    17px/1.65 system-ui,
+    sans-serif;
+}
+main {
+  max-width: 980px;
+  margin: auto;
+  padding: 40px 24px 56px;
+}
+a {
+  color: var(--accent);
+}
+
+nav {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+nav .brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-right: auto;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 20px;
+}
+nav .brand img {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+}
+
+.hero h1 {
+  font-size: clamp(36px, 6vw, 58px);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  margin: 44px 0 18px;
+}
+.lead {
+  font-size: 20px;
+  max-width: 700px;
+  color: var(--muted);
+}
+h2 {
+  font-size: 26px;
+  line-height: 1.3;
+  margin: 56px 0 12px;
+}
+p,
+li {
+  max-width: 740px;
+}
+.fine {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.buttons {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 22px 0;
+}
+.button {
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 11px 20px;
+  border-radius: 12px;
+  text-decoration: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.button.secondary {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+figure {
+  margin: 40px 0 0;
+}
+figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+figcaption {
+  margin-top: 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 48px 0 0;
+}
+.card {
+  padding: 22px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.card h3 {
+  margin: 0 0 8px;
+  font-size: 19px;
+}
+.card p {
+  margin: 0;
+}
+
+pre,
+code {
+  font-family: ui-monospace, "Cascadia Code", "Source Code Pro", monospace;
+  font-size: 14.5px;
+}
+pre {
+  background: var(--code);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+p code,
+li code {
+  background: var(--code);
+  padding: 1px 5px;
+  border-radius: 6px;
+}
+footer {
+  margin-top: 64px;
+  font-size: 14px;
+  color: var(--muted);
+}
