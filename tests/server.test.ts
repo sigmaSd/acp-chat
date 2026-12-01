@@ -201,6 +201,21 @@ test("element: the page's words become links as written; right-to-left text runs
   );
 });
 
+test("element: tables, set apart even right after a line of text; anything else with bars stays text", async () => {
+  const { markdown } = await import("../src/element.ts");
+  expect(markdown("Compare:\n| | A | B |\n|---|:--:|---|\n| Verb | **x** | y \\| z |\nAfter.", null)).toBe(
+    '<p dir="auto">Compare:</p><div class="table"><table><thead><tr><th dir="auto"></th><th dir="auto">A</th><th dir="auto">B</th></tr></thead>' +
+      '<tbody><tr><td dir="auto">Verb</td><td dir="auto"><strong>x</strong></td><td dir="auto">y | z</td></tr></tbody></table></div>' +
+      '<p dir="auto">After.</p>',
+  );
+  // a list right under a line of text, and text right after it
+  expect(markdown("**Cues:**\n- one\n- two\nThen this.", null)).toBe(
+    '<p dir="auto"><strong>Cues:</strong></p><ul><li dir="auto">one</li><li dir="auto">two</li></ul><p dir="auto">Then this.</p>',
+  );
+  // no rule under the first row: not a table
+  expect(markdown("| a | b |\n| c | d |", null)).toBe('<p dir="auto">| a | b |<br>| c | d |</p>');
+});
+
 test("element: a vocalized right-to-left line is a quote of its own; prose stays in the paragraph", async () => {
   const { markdown } = await import("../src/element.ts");
   // a vocalized sentence (not scripture: any vocalized text is laid out the same)

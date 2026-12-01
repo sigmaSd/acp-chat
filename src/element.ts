@@ -125,6 +125,10 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
 .agent pre { overflow-x: auto; padding: .55rem .7rem; background: var(--_surface); border: 1px solid var(--_line);
   border-radius: 8px; font-size: .85em; }
 .agent pre code { background: none; border: 0; padding: 0; }
+.agent .table { overflow-x: auto; margin: .55em 0; }
+.agent table { border-collapse: collapse; font-size: .92em; }
+.agent th, .agent td { border: 1px solid var(--_line); padding: .3rem .55rem; vertical-align: top; text-align: start; }
+.agent th { background: var(--_surface); font-weight: 600; }
 .cites { font-size: .68em; line-height: 0; margin-left: .1em; }
 .cite { font-weight: 600; text-decoration: none; }
 .cite + .cite::before { content: ","; margin-right: .1em; color: var(--_muted); }
@@ -1544,12 +1548,26 @@ export function markdown(text: string, cite: Cite | null, refs: Refs | null = nu
       html += `<pre><code>${escape(part.replace(/\n$/, ""))}</code></pre>`;
       continue;
     }
-    for (const block of part.split(/\n\s*\n/)) {
+    for (const block of tablesApart(part).split(/\n\s*\n/)) {
       const lines = block.split("\n").filter((line) => line.trim());
       if (lines.length === 0) continue;
       const bullet = /^\s*[-*•]\s+/;
       const numbered = /^\s*\d+[.)]\s+/;
-      if (lines.every((line) => bullet.test(line))) {
+      if (
+        lines.length >= 2 &&
+        ROW.test(lines[0]!) &&
+        RULE.test(lines[1]!) &&
+        lines.every((line) => ROW.test(line))
+      ) {
+        const row = (line: string, tag: string) =>
+          `<tr>${cells(line)
+            .map((cell) => `<${tag} dir="auto">${inline(cell, links, numbers)}</${tag}>`)
+            .join("")}</tr>`;
+        const [head, , ...body] = lines;
+        html += `<div class="table"><table><thead>${row(head!, "th")}</thead><tbody>${body
+          .map((line) => row(line, "td"))
+          .join("")}</tbody></table></div>`;
+      } else if (lines.every((line) => bullet.test(line))) {
         html += `<ul>${lines.map((line) => `<li dir="auto">${inline(line.replace(bullet, ""), links, numbers)}</li>`).join("")}</ul>`;
       } else if (lines.every((line) => numbered.test(line))) {
         html += `<ol>${lines.map((line) => `<li dir="auto">${inline(line.replace(numbered, ""), links, numbers)}</li>`).join("")}</ol>`;
@@ -1581,6 +1599,50 @@ const REF_TEXT = String.raw`[\w-]+\/[\w-]+(?:\/[\w-]+)?`;
 const BRACKETS = String.raw`\[${REF_TEXT}(?:\s*[,;]\s*${REF_TEXT})*\]`;
 const REF = new RegExp(REF_TEXT, "g");
 const CITATIONS = new RegExp(String.raw`\s*${BRACKETS}(?:\s*${BRACKETS})*`, "g");
+
+/** A table's row (`| a | b |`) and the rule under its head (`|---|:--:|`). */
+const ROW = /^\s*\|.*\|\s*$/;
+const RULE = /^\s*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/;
+
+/** A row's cells, trimmed (`\|` stays a bar in its cell). */
+function cells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\||\|$/g, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/\\\|/g, "|").trim());
+}
+
+/** A list item (`- x`, `* x`, `1. x`). */
+const ITEM = /^\s*(?:[-*\u2022]|\d+[.)])\s+/;
+
+/**
+ * Tables and lists written right after a line of text (no blank line between, as models often do) set apart
+ * as blocks of their own, and the text after them too.
+ */
+function tablesApart(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let kind: "table" | "list" | null = null;
+  lines.forEach((line, index) => {
+    const blank = !line.trim();
+    const tableStarts = kind !== "table" && ROW.test(line) && RULE.test(lines[index + 1] ?? "");
+    const next: typeof kind = blank
+      ? null
+      : tableStarts || (kind === "table" && ROW.test(line))
+        ? "table"
+        : ITEM.test(line)
+          ? "list"
+          : // a list item's wrapped line stays with it
+            kind === "list" && /^\s{2,}/.test(line)
+            ? "list"
+            : null;
+    if (!blank && next !== kind && out.length > 0 && out.at(-1)!.trim()) out.push("");
+    out.push(line);
+    kind = blank ? null : next;
+  });
+  return out.join("\n");
+}
 
 /**
  * A line that quotes right-to-left text rather than talks about it: nearly all its letters right-to-left, and
