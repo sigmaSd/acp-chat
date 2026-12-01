@@ -80,6 +80,10 @@ A page the user moves around in can say more, as it goes:
 - `chat.refs = { pattern: /\b\d{1,3}:\d{1,3}\b/, link: (ref) => ({ href: `#v=${ref}` }) }`: words in answers
   that become links as written (`cite` makes numbered ones of `[refs]`).
 - A link goes to http or https, in a new tab, or to `#…` in the page itself.
+- `chat.check = (passage, sources) => ({ ok, note, href?, title? }) or null`: once an answer is written (or shown
+  from the history), each right-to-left passage is checked against what that answer's tools returned, and the
+  verdict shows beside it (✓ or ⚠ and the note). A model may retype a quote instead of copying it; this is
+  where the page catches it.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
 

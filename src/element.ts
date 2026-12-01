@@ -7,6 +7,7 @@
 //   chat.cite = (ref) => ({ href, title }) or null   which [refs] in answers become numbered links
 //   chat.refs = { pattern, link }                    words in answers that become links as written (2:255)
 //   chat.context = () => "…"                         what the page shows now, sent with each message
+//   chat.check = (passage, sources) => verdict       checks each right-to-left passage of a finished answer
 //   chat.start(context, question?, about?)           a new conversation about something, optionally asked
 //   chat.reopen(key)                                 the latest saved chat about `key`; false when none
 //
@@ -15,7 +16,10 @@
 // follow along: open what a tool looked up, say. Calls shown from the history fire none.
 //
 // Text in a right-to-left script (Arabic, Hebrew…) runs right to left, each paragraph in the direction of
-// its first words, and in the page's --chat-rtl-font at --chat-rtl-size where it sets them.
+// its first words, and in the page's --chat-rtl-font at --chat-rtl-size where it sets them. Once an answer
+// is written (or shown from the history), `check` sees each such passage with what the answer's tools
+// returned, and its verdict is shown beside it: a model may retype a quote rather than copy it, so the page
+// can say which quotes it found in its sources and which it didn't.
 // With chatServer's `store`, chats are saved as they go: "History" lists them, and opening one shows it
 // and goes on with it (its agent resumes it, remembering everything, when it can). Each time the chat
 // shown changes, the element fires an "about" event with what it's about (`detail`: About or null).
@@ -36,6 +40,15 @@ export type Cite = (ref: string) => { href: string; title?: string } | null;
  * HTML) whose `link` isn't null.
  */
 export type Refs = { pattern: RegExp; link: (match: string) => { href: string; title?: string } | null };
+
+/** What the page says of a passage: found (ok) or not, in a few words, maybe with a link (http(s) or #…). */
+export type Verdict = { ok: boolean; note: string; href?: string; title?: string };
+
+/**
+ * Checks a right-to-left passage of a finished answer against `sources`, what the answer's tools returned
+ * (as text). Null: nothing to say (not a quote).
+ */
+export type Check = (passage: string, sources: string[]) => Verdict | null;
 
 /** A tool call as known so far: each update adds to what came before. */
 export type ToolEvent = {
@@ -68,6 +81,11 @@ const STYLE = `
 .log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
   display: flex; flex-direction: column; gap: 1rem; }
 .hint { margin: auto; max-width: 22rem; text-align: center; color: var(--_muted); font-size: .9rem; }
+.check { display: inline-block; margin-inline: .3em; padding: 0 .4rem; border: 1px solid currentColor; border-radius: 999px;
+  font: 600 .7rem/1.35 system-ui, sans-serif; vertical-align: middle; white-space: nowrap; text-decoration: none;
+  color: var(--_accent); }
+.check.warn { color: var(--_error); }
+a.check:hover { background: var(--_accent-soft); }
 .rtl { font-family: var(--chat-rtl-font, inherit); font-size: var(--chat-rtl-size, 1em); }
 .user { align-self: flex-end; max-width: 85%; padding: .5rem .8rem; border-radius: 14px 14px 4px 14px;
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -215,6 +233,8 @@ export class AcpChat extends HTMLElement {
   refs: Refs | null = null;
   /** What the page shows now: sent with each message for the agent to read first (not shown in the chat). */
   context: (() => string) | null = null;
+  /** Checks the right-to-left passages of each finished answer; its verdicts show beside them. */
+  check: Check | null = null;
   #log: HTMLElement;
   #input: HTMLTextAreaElement;
   #send: HTMLButtonElement;
@@ -467,6 +487,10 @@ export class AcpChat extends HTMLElement {
       }
     } finally {
       thinking.remove();
+      this.#verify(
+        view,
+        [...calls.values()].flatMap((call) => (call.output ? [call.output] : [])),
+      );
       const answer = view.answer;
       if (answer) bubble.append(this.#copyButton(() => answer));
       if (this.#answering === answering) {
@@ -1110,6 +1134,10 @@ export class AcpChat extends HTMLElement {
       else if (part.tool.status === "refused") view.refused(part.tool.title);
       else view.tool(String(index), part.tool);
     });
+    this.#verify(
+      view,
+      parts.flatMap((part) => ("tool" in part && part.tool.output ? [part.tool.output] : [])),
+    );
     if (message.text) bubble.append(this.#copyButton(() => message.text));
     if (message.stopped)
       this.#note(message.stopped === "cancelled" ? "Stopped." : `Ended: ${message.stopped}`, bubble);
@@ -1210,6 +1238,19 @@ export class AcpChat extends HTMLElement {
     line.className = "note";
     line.textContent = text;
     this.#keepScrolled(() => into.append(line));
+  }
+
+  /** The page's verdicts on an answer's passages, shown beside them; a failing check only means none. */
+  #verify(view: AnswerView, sources: string[]): void {
+    const check = this.check;
+    if (!check) return;
+    this.#keepScrolled(() => {
+      try {
+        view.verify(check, sources);
+      } catch (error) {
+        console.error("acp-chat: check", error);
+      }
+    });
   }
 
   /** Runs a change, and keeps the log at the bottom if it was there (not if the user scrolled up to read). */
@@ -1334,6 +1375,28 @@ class AnswerView {
     const item = this.#tools().appendChild(document.createElement("li"));
     item.className = "refused";
     item.textContent = `✗ refused: ${toolName(title)}`;
+  }
+
+  /** Marks each right-to-left passage the check has a verdict on. Built with text only. */
+  verify(check: Check, sources: string[]): void {
+    for (const block of this.#blocks) {
+      if (block.kind !== "text") continue;
+      for (const passage of block.element.querySelectorAll<HTMLElement>(".rtl")) {
+        const verdict = check(passage.textContent ?? "", sources);
+        if (!verdict) continue;
+        const safe = verdict.href && /^(#|https?:\/\/)/.test(verdict.href) ? verdict.href : null;
+        const mark = document.createElement(safe ? "a" : "span");
+        mark.className = verdict.ok ? "check ok" : "check warn";
+        mark.dir = "ltr";
+        mark.textContent = `${verdict.ok ? "✓" : "⚠"} ${verdict.note}`;
+        if (verdict.title) mark.title = verdict.title;
+        if (safe) {
+          mark.setAttribute("href", safe);
+          if (!safe.startsWith("#")) Object.assign(mark, { target: "_blank", rel: "noopener noreferrer" });
+        }
+        passage.after(mark);
+      }
+    }
   }
 
   /** The answer's own text, as written: the text blocks that aren't steps. */
