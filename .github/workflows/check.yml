@@ -22,6 +22,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # dictation turns the browser's recording into wav with ffmpeg, and its test records a tone with it
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - run: pnpm exec vp check
       - run: pnpm exec vp test
       - run: pnpm pack

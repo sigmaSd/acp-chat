@@ -32,6 +32,8 @@ jobs:
           # npm from trying trusted publishing (OIDC); npm's default registry is the public one anyway
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # dictation turns the browser's recording into wav with ffmpeg, and its test records a tone with it
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg
       - name: The tag is package.json's version
         run: |
           version=$(node -p 'require("./package.json").version')
