@@ -386,7 +386,7 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     conversation.context = "";
     conversation.chat.messages.push({ role: "user", text, at: Date.now() });
     save(conversation.chat);
-    return new Response(answer(conversation, message, save), {
+    return new Response(answer(conversation, message, save, store !== null), {
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": "no-store",
@@ -418,11 +418,16 @@ function stop(conversation: Conversation): void {
   conversation.session.cancel();
 }
 
-/** The answer as a stream of JSON lines, saved with the chat when it ends; the page going away cancels it. */
+/**
+ * The answer as a stream of JSON lines, saved with the chat when it ends. The page going away (closed,
+ * reloaded, another page) stops it, unless chats are saved (`kept`): then it finishes, and the page finds it
+ * in the chat when it comes back. Stop asks for itself (the cancel route).
+ */
 function answer(
   conversation: Conversation,
   message: string,
   save: (chat: StoredChat) => void,
+  kept: boolean,
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   let gone = false;
@@ -474,7 +479,7 @@ function answer(
     },
     cancel() {
       gone = true;
-      stop(conversation);
+      if (!kept) stop(conversation);
     },
   });
 }
