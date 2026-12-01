@@ -146,6 +146,9 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
   background: var(--_accent-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent { line-height: 1.55; overflow-wrap: anywhere; }
 .mic { gap: .25rem; }
+/* a narrow panel: the settings pill gives way (its text ends in …), the buttons keep their size */
+.card > .row .pill { min-width: 0; }
+.card > .row .mic, .card > .row .mic-language, .card > .row .send { flex-shrink: 0; }
 .mic-language { max-width: 7.5rem; padding: .18rem .45rem; font-size: .75rem; color: var(--_muted); background: var(--chat-bg, Canvas);
   border: 1px solid var(--_line); border-radius: 999px; cursor: pointer; }
 .mic.recording { color: var(--_error);

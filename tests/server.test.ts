@@ -371,6 +371,19 @@ test.skipIf(!existsSync(MODEL))("speech: transcribe.cpp writes down a spoken sen
   const engine = speech({ model: MODEL });
   try {
     expect((await engine(new Uint8Array(recording), "audio/webm")).toLowerCase()).toContain("middle prayer");
+    // a model of its own for English, picked or identified (espeak's voice is too odd for the identifier to be
+    // sure: sureEnough 0 here)
+    const cohere = MODEL.replace("whisper-large-v3-turbo", "cohere-transcribe-arabic-07-2026");
+    const voxlingua = MODEL.replace("whisper-large-v3-turbo-Q4_K_M", "lang-id-voxlingua107-ecapa-Q8_0");
+    if (existsSync(cohere) && existsSync(voxlingua)) {
+      const routed = speech({ model: MODEL, languageModels: { en: cohere, ar: cohere }, identify: voxlingua, sureEnough: 0 });
+      try {
+        expect((await routed(new Uint8Array(recording), "audio/webm", { language: "en" })).toLowerCase()).toContain("middle prayer");
+        expect((await routed(new Uint8Array(recording), "audio/webm")).toLowerCase()).toContain("middle prayer");
+      } finally {
+        routed.close();
+      }
+    }
     await expect(engine(new Uint8Array([1, 2, 3]), "audio/webm")).rejects.toThrow(/ffmpeg/);
     await expect(speech({ model: join(folder, "none.gguf") })(new Uint8Array(recording), "audio/webm")).rejects.toThrow(/no speech model/);
   } finally {
