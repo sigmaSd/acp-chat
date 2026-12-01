@@ -78,6 +78,14 @@ The page colours it with CSS variables (`--chat-bg`, `--chat-surface`, `--chat-t
 light or dark colours. Answers are shown as text with a little Markdown, never as HTML, since the model
 reads text written by others. Links go only to http and https.
 
+**Saved chats**: give `chatServer` a `store` (a folder) and every conversation is saved as it goes
+([src/store.ts](src/store.ts)), one JSON file each, readable by the user only. The panel then has
+**History** (open a chat to read it and go on, or delete it), and `chat.reopen(key)` opens the latest
+chat about something the page named in `start(context, question, { key, label })`. A chat asked for
+after a restart is opened again: resumed by its agent when it can (`agent.resumeSession(id)`, ACP's
+session/resume: it remembers everything, tool results included; Claude and Codex checked), else
+started afresh with the chat so far as text (`replay`).
+
 `chatServer` doesn't check who's asking: the app's server must, since a chat runs the user's own agents.
 For example, listen on 127.0.0.1 only, check the Host header, and require a token. digest's
 [src/site.ts](../digest/src/site.ts) does all three.
@@ -108,7 +116,10 @@ Every one of these is a coding agent with its own shell, file and web tools, and
      it's a JavaScript runner that can only call its other tools. Each session is put in its "read-only"
      mode (it opens in "agent" mode, which may write in the working folder).
    - **opencode**: every permission denied but the app's tools, no project config, none of the user's
-     Claude Code files.
+     Claude Code files. Its read and shell tools stay on offer but every call to them is refused: its free
+     models (`opencode/*-free`, Big Pickle) answer "Free usage limit reached" to a request that doesn't
+     offer them (found in medstation). The probe passes with a free model: it tried read, shell, `cat`
+     and `curl`, and opencode refused each one.
 2. **The permission policy**: every permission request the agent sends is refused unless it's for one of
    the app's tools (`toolsOnly`, or your own `policy`). The client also offers no file system or
    terminal, so the agent can't ask the app to read or run anything.
@@ -117,6 +128,7 @@ New agent versions add tools, so check after updating an adapter or an agent:
 
 ```
 node tools/probe.ts --root ~/dev/digest            # all three; or name some: claude codex
+node tools/probe.ts --root ~/dev/digest --model opencode/big-pickle opencode   # opencode, a free model
 ```
 
 It gives each agent one harmless tool, then asks it to list everything it can call, read a file, fetch a

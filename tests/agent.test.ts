@@ -135,10 +135,13 @@ test("agents: Codex and opencode are configured to deny everything but the app's
   expect(codexEnv.developer_instructions).toBe("Answer about the digest.");
 
   const open = opencode({ command: "x" }).prepare(setup);
-  expect(JSON.parse(open.env!.OPENCODE_CONFIG_CONTENT!).permission).toEqual({
-    "*": "deny",
-    digest_thread: "allow",
-  });
+  expect(JSON.parse(open.env!.OPENCODE_CONFIG_CONTENT!).permissions).toEqual([
+    { action: "*", resource: "*", effect: "deny" },
+    // offered (the free models need them) but every call refused
+    { action: "read", resource: "**", effect: "deny" },
+    { action: "shell", resource: "**", effect: "deny" },
+    { action: "digest_thread", resource: "*", effect: "allow" },
+  ]);
   expect(open.instructionsInPrompt).toBe(true);
 });
 

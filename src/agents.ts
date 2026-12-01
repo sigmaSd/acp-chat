@@ -7,8 +7,9 @@
 //             only the MCP servers given (not the account's connectors), no settings files, our system prompt.
 //   Codex     @agentclientprotocol/codex-acp (it bundles its own Codex): CODEX_CONFIG turns off every tool
 //             feature on by default, read-only sandbox, no web search; our instructions as developer ones.
-//   opencode  `opencode acp` (built in): every permission denied but the app's tools, no project config and
-//             none of the user's Claude Code files; instructions go before the first message.
+//   opencode  `opencode acp` (built in): every permission denied but the app's tools (read and shell offered
+//             but refused, which its free models need), no project config and none of the user's Claude Code
+//             files; instructions go before the first message.
 //
 // The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first.
 
@@ -111,16 +112,26 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
     args: ["acp"],
     models: () => opencodeModels(command),
     prepare: (setup: Setup) => {
-      // opencode names MCP tools `<server>_<tool>`.
-      const allowed = Object.fromEntries(
-        setup.toolServers.flatMap((server) =>
-          server.tools.map((tool) => [`${server.name}_${tool}`, "allow"]),
+      // opencode 2's permission rules, in order: everything denied, then the app's tools (opencode names
+      // MCP tools `<server>_<tool>`) allowed.
+      //
+      // Its free models (opencode/*-free, Big Pickle) refuse a request that doesn't offer opencode's own
+      // read and shell tools: "Free usage limit reached", though nothing was used (medstation found this,
+      // src/ai/opencode.ts). A tool denied on resource "*" isn't offered at all; denied on "**" it is
+      // offered and every call is refused. So read and shell are offered that way: the model sees them,
+      // can't use them, and the free models answer. (1 December 2026, opencode 2.4.1.)
+      const permissions = [
+        { action: "*", resource: "*", effect: "deny" },
+        { action: "read", resource: "**", effect: "deny" },
+        { action: "shell", resource: "**", effect: "deny" },
+        ...setup.toolServers.flatMap((server) =>
+          server.tools.map((tool) => ({ action: `${server.name}_${tool}`, resource: "*", effect: "allow" })),
         ),
-      );
+      ];
       return {
         env: {
           OPENCODE_CONFIG_CONTENT: JSON.stringify({
-            permission: { "*": "deny", ...allowed },
+            permissions,
             ...(options.model ? { model: options.model } : {}),
           }),
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",

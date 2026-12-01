@@ -214,8 +214,30 @@ export class Agent {
 
   /** A new conversation. */
   async newSession(): Promise<Session> {
+    const result = await this.#peer.request<{ sessionId: string; configOptions?: unknown[] }>(
+      "session/new",
+      this.#sessionParams(),
+    );
+    return this.#opened(result.sessionId, result.configOptions, true);
+  }
+
+  /**
+   * A conversation of this agent's from before, maybe from an earlier process: the agent keeps its own
+   * copy and picks up where it was, remembering everything (ACP's session/resume). Fails when the agent
+   * can't (it doesn't resume, or no longer has that conversation).
+   */
+  async resumeSession(sessionId: string): Promise<Session> {
+    const result = await this.#peer.request<{ configOptions?: unknown[] }>("session/resume", {
+      sessionId,
+      ...this.#sessionParams(),
+    });
+    // the instructions went with the conversation's first message already
+    return this.#opened(sessionId, result?.configOptions, false);
+  }
+
+  #sessionParams(): Record<string, unknown> {
     const { setup, cwd } = this.#options;
-    const result = await this.#peer.request<{ sessionId: string; configOptions?: unknown[] }>("session/new", {
+    return {
       cwd,
       mcpServers: setup.toolServers.map((server) => ({
         name: server.name,
@@ -224,13 +246,16 @@ export class Agent {
         env: Object.entries(server.env ?? {}).map(([name, value]) => ({ name, value })),
       })),
       ...(this.#prepared.sessionMeta ? { _meta: this.#prepared.sessionMeta } : {}),
-    });
-    const preamble = this.#prepared.instructionsInPrompt ? setup.instructions : "";
+    };
+  }
+
+  async #opened(sessionId: string, configOptions: unknown[] | undefined, fresh: boolean): Promise<Session> {
+    const preamble = fresh && this.#prepared.instructionsInPrompt ? this.#options.setup.instructions : "";
     const session = new Session(
       this,
-      result.sessionId,
+      sessionId,
       preamble,
-      parseOptions(result.configOptions),
+      parseOptions(configOptions),
       await this.#modelFacts(),
     );
     this.#sessions.set(session.id, session);

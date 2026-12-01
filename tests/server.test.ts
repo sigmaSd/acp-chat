@@ -218,3 +218,83 @@ test("server: settings come with a conversation, saved ones are applied, and onl
     server.close();
   }
 });
+
+test("store: chats are saved as they go, listed, opened again after a restart, and deleted", async () => {
+  const { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const cache = new URL("../node_modules/.cache/", import.meta.url).pathname;
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(cache, { recursive: true });
+  const store = mkdtempSync(join(cache, "acp-chat-store-"));
+  try {
+    let server = chatServer({ agents: [fake], cwd, setup, store });
+    const created = await server.handle(
+      call("sessions", {
+        json: { agent: "fake", context: "About hn/1.", about: { key: "day", label: "The day" } },
+      }),
+    );
+    const { id } = (await created!.json()) as { id: string };
+    // nothing asked yet: nothing saved
+    expect(((await (await server.handle(call("chats")))!.json()) as { chats: unknown[] }).chats).toEqual([]);
+    await events((await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } })))!);
+
+    const list = (
+      (await (await server.handle(call("chats?about=day")))!.json()) as {
+        chats: { id: string; title: string; messages: number; about: unknown }[];
+      }
+    ).chats;
+    expect(list).toMatchObject([
+      { id, title: "hello", messages: 2, about: { key: "day", label: "The day" } },
+    ]);
+    const saved = (
+      (await (await server.handle(call(`chats/${id}`)))!.json()) as {
+        chat: { messages: { role: string; text: string }[]; context: string };
+      }
+    ).chat;
+    expect(saved.context).toBe("About hn/1.");
+    expect(saved.messages.map((message) => `${message.role}:${message.text}`)).toEqual([
+      "user:hello",
+      "agent:Hello",
+    ]);
+    expect(statSync(join(store, `${id}.json`)).mode & 0o777).toBe(0o600);
+    server.close();
+
+    // a new server: the chat is opened again, resumed by the agent (its context went with the first message)
+    server = chatServer({ agents: [fake], cwd, setup, store });
+    const opened = (await (await server.handle(call(`sessions/${id}/open`, { json: {} })))!.json()) as {
+      resumed: boolean;
+      settings: unknown[];
+    };
+    expect(opened.resumed).toBe(true);
+    expect(opened.settings).toHaveLength(2);
+    const shown = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "show" } })))!,
+    );
+    expect(JSON.parse((shown[0] as { text: string }).text).prompt).toBe("show");
+    server.close();
+
+    // the agent lost it: started afresh, with the chat so far before the next message
+    const file = join(store, `${id}.json`);
+    writeFileSync(file, readFileSync(file, "utf8").replace(/"session":"[^"]+"/, '"session":"gone-1"'));
+    server = chatServer({ agents: [fake], cwd, setup, store });
+    const replayed = await events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "show" } })))!,
+    );
+    const prompt = JSON.parse((replayed[0] as { text: string }).text).prompt as string;
+    expect(prompt).toMatch(/^This conversation is being picked up again/);
+    expect(prompt).toContain("What it was about:\nAbout hn/1.");
+    expect(prompt).toContain("User: hello\n\nYou answered: Hello");
+    expect(prompt.endsWith("\n\nshow")).toBe(true);
+    expect(
+      ((await (await server.handle(call(`chats/${id}`)))!.json()) as { chat: { messages: unknown[] } }).chat
+        .messages,
+    ).toHaveLength(6);
+
+    expect((await server.handle(call(`chats/${id}`, { method: "DELETE" })))!.status).toBe(204);
+    expect(((await (await server.handle(call("chats")))!.json()) as { chats: unknown[] }).chats).toEqual([]);
+    expect((await server.handle(call(`sessions/${id}/messages`, { json: { text: "x" } })))!.status).toBe(404);
+    server.close();
+  } finally {
+    rmSync(store, { recursive: true, force: true });
+  }
+});

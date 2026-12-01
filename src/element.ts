@@ -5,7 +5,12 @@
 //
 //   <acp-chat endpoint="/chat/"></acp-chat>
 //   chat.cite = (ref) => ({ href, title }) or null   which [refs] in answers become numbered links
-//   chat.start(context, question?)                   a new conversation about something, optionally asked
+//   chat.start(context, question?, about?)           a new conversation about something, optionally asked
+//   chat.reopen(key)                                 the latest saved chat about `key`; false when none
+//
+// With chatServer's `store`, chats are saved as they go: "History" lists them, and opening one shows it
+// and goes on with it (its agent resumes it, remembering everything, when it can). Each time the chat
+// shown changes, the element fires an "about" event with what it's about (`detail`: About or null).
 //
 // Served as is, types stripped, by chatServer at <prefix>element.js; a page with a build step can import
 // "acp-chat/element" instead. Answers come from a model that reads text written by strangers, so they're
@@ -13,6 +18,7 @@
 
 import type { SessionOption } from "./agent.ts";
 import type { AgentInfo, WireEvent } from "./server.ts";
+import type { About, ChatSummary, StoredChat } from "./store.ts";
 
 /** A ref the page knows, as a link. */
 export type Cite = (ref: string) => { href: string; title?: string } | null;
@@ -20,6 +26,8 @@ export type Cite = (ref: string) => { href: string; title?: string } | null;
 const AGENT_KEY = "acp-chat-agent";
 /** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
 const SETTINGS_KEY = "acp-chat-settings:";
+/** Each agent's menus as last seen (`acp-chat-menus:<agent>`), shown at once while its conversation opens. */
+const MENUS_KEY = "acp-chat-menus:";
 const LABELS: Record<string, string> = { model: "Model", thought_level: "Effort" };
 /** "Free only" in the model list, as left last. */
 const FREE_KEY = "acp-chat-free-only";
@@ -101,7 +109,27 @@ textarea { font: inherit; color: inherit; resize: none; min-height: 2.7rem; max-
 textarea:focus { outline: 2px solid color-mix(in srgb, var(--_accent) 45%, transparent); outline-offset: -1px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .buttons { display: flex; gap: .4rem; margin-left: auto; }
+.history { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .55rem;
+  cursor: pointer; }
+.history:hover { border-color: var(--_muted); }
+.past { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; }
+.past-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; }
+.past-head button { font: inherit; font-size: .8rem; color: inherit; background: none; border: 1px solid var(--_line);
+  border-radius: 8px; padding: .2rem .6rem; cursor: pointer; }
+.past ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+.past li { display: flex; align-items: stretch; gap: .3rem; }
+.past .open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .1rem; text-align: left; font: inherit;
+  color: inherit; padding: .45rem .65rem; background: var(--_surface); border: 1px solid var(--_line);
+  border-radius: 10px; cursor: pointer; }
+.past .open:hover { border-color: var(--_muted); }
+.past li.current .open { border-color: var(--_accent); }
+.past .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; }
+.past .meta { font-size: .74rem; color: var(--_muted); }
+.past .delete { font: inherit; font-size: .74rem; color: var(--_muted); background: none; border: 0; cursor: pointer;
+  padding: 0 .4rem; }
+.past .delete:hover, .past .delete[data-sure="1"] { color: var(--_error); }
 .settings { display: contents; }
+.settings.waiting .setting { opacity: .55; }
 .setting { display: inline-flex; align-items: center; gap: .3rem; font-size: .75rem; color: var(--_muted); }
 select, button { font: inherit; font-size: .82rem; color: inherit; }
 select { max-width: 10rem; text-overflow: ellipsis; }
@@ -136,6 +164,10 @@ export class AcpChat extends HTMLElement {
   #generation = 0;
   /** What the conversation is about: the agent gets it with the first message. Kept for "New chat". */
   #startedWith = "";
+  /** What the conversation is about, as the page said (to find it again in the history). */
+  #about: About | null = null;
+  /** The saved chats, shown in place of the conversation. */
+  #past: HTMLElement;
   #answering: AbortController | null = null;
   #loaded = false;
   #agentsLoaded: Promise<void> = Promise.resolve();
@@ -145,6 +177,7 @@ export class AcpChat extends HTMLElement {
     const root = this.attachShadow({ mode: "open" });
     root.innerHTML = `<style>${STYLE}</style>
 <div class="log" role="log" aria-live="polite"><p class="hint"></p></div>
+<div class="past" hidden></div>
 <form>
   <div class="models" hidden></div>
   <textarea rows="1" aria-label="Message" placeholder="Ask… (Enter sends, Shift+Enter for a new line)"></textarea>
@@ -152,6 +185,7 @@ export class AcpChat extends HTMLElement {
     <select aria-label="Agent" title="Which agent answers"></select>
     <span class="settings"></span>
     <span class="buttons">
+      <button type="button" class="history" title="Earlier chats" hidden>History</button>
       <button type="button" class="new" title="Start over">New chat</button>
       <button type="submit" class="send">Send</button>
     </span>
@@ -164,6 +198,11 @@ export class AcpChat extends HTMLElement {
     this.#picker = root.querySelector("select")!;
     this.#settings = root.querySelector(".settings")!;
     this.#models = root.querySelector(".models")!;
+    this.#past = root.querySelector(".past")!;
+    root.querySelector(".history")!.addEventListener("click", () => {
+      if (this.#past.hidden) void this.showHistory();
+      else this.#hideHistory();
+    });
     // A click anywhere else closes the model list (composedPath: the click may come from the page outside).
     document.addEventListener("click", (event) => {
       if (this.#models.hidden) return;
@@ -191,7 +230,9 @@ export class AcpChat extends HTMLElement {
     this.#input.addEventListener("focus", () => {
       if (!this.#session && !this.#opening) this.#opening = this.#open();
     });
-    root.querySelector(".new")!.addEventListener("click", () => this.start(this.#startedWith));
+    root
+      .querySelector(".new")!
+      .addEventListener("click", () => this.start(this.#startedWith, undefined, this.#about ?? undefined));
     this.#picker.addEventListener("change", () => {
       try {
         localStorage.setItem(AGENT_KEY, this.#picker.value);
@@ -199,7 +240,7 @@ export class AcpChat extends HTMLElement {
         // storage off: the choice lasts for this page only
       }
       const talking = !this.empty;
-      this.start(this.#startedWith);
+      this.start(this.#startedWith, undefined, this.#about ?? undefined);
       if (talking)
         this.#note(`Now talking to ${this.#picker.selectedOptions[0]?.textContent ?? this.#picker.value}.`);
     });
@@ -217,13 +258,19 @@ export class AcpChat extends HTMLElement {
     return !this.#log.querySelector(".user");
   }
 
-  /** A new conversation about `context` (given to the agent with the first message); asks `question` if given. */
-  start(context = "", question?: string): void {
+  /**
+   * A new conversation about `context` (given to the agent with the first message); asks `question` if
+   * given. `about` names what it's about, to find it again (reopen) and to show in the history.
+   */
+  start(context = "", question?: string, about?: About): void {
     this.stop();
     if (this.#session) void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
     this.#session = null;
     this.#generation++;
     this.#startedWith = context;
+    this.#about = about ?? null;
+    this.dispatchEvent(new CustomEvent("about", { detail: this.#about }));
+    this.#hideHistory();
     this.#log.replaceChildren(this.#hint);
     this.#hint.hidden = false;
     this.#opening = this.#open();
@@ -270,12 +317,21 @@ export class AcpChat extends HTMLElement {
     try {
       const session = this.#session ?? (await (this.#opening ??= this.#open()));
       if (!session || answering.signal.aborted) return; // stopped, or a new conversation started meanwhile
-      const response = await fetch(this.#url(`sessions/${session}/messages`), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text }),
-        signal: answering.signal,
-      });
+      const post = (id: string) =>
+        fetch(this.#url(`sessions/${id}/messages`), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ text }),
+          signal: answering.signal,
+        });
+      let response = await post(session);
+      if (response.status === 404) {
+        // gone from the server (it restarted, saving nothing): go on in a new conversation, same subject
+        this.#session = null;
+        const fresh = await (this.#opening = this.#open());
+        if (!fresh || answering.signal.aborted) return;
+        response = await post(fresh);
+      }
       if (!response.ok || !response.body) throw new Error(await problem(response));
       let pending = "";
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -324,10 +380,8 @@ export class AcpChat extends HTMLElement {
         const line = bubble.appendChild(document.createElement("p"));
         line.className = "error";
         line.textContent = (error as Error).message;
-        // The conversation may be gone (the agent stopped, the server restarted): the next message starts
-        // a new one, about the same thing.
-        this.#session = null;
-        this.#opening = null;
+        // The next message goes to the same conversation: the server opens it again if its agent stopped
+        // (from the saved chat), or the panel starts a new one if the server lost it.
       }
     } finally {
       thinking.remove();
@@ -348,12 +402,14 @@ export class AcpChat extends HTMLElement {
     await this.#agentsLoaded;
     const agent = this.#picker.value;
     if (!agent) return null;
-    this.#settings.replaceChildren();
+    // The agent takes a moment to start: its menus as last seen meanwhile, dimmed, so nothing jumps.
+    this.#showSettings(this.#lastMenus(agent), true);
     try {
       const created = (await this.#call("POST", "sessions", {
         agent,
         context: this.#startedWith,
         settings: this.#saved(agent),
+        ...(this.#about ? { about: this.#about } : {}),
       })) as { id: string; settings: SessionOption[] };
       if (generation !== this.#generation) {
         void this.#call("DELETE", `sessions/${created.id}`).catch(() => {});
@@ -361,10 +417,16 @@ export class AcpChat extends HTMLElement {
       }
       this.#session = created.id;
       this.#showSettings(created.settings);
+      try {
+        localStorage.setItem(MENUS_KEY + agent, JSON.stringify(created.settings));
+      } catch {
+        // storage off or full: the menus wait for the agent next time
+      }
       return created.id;
     } catch (error) {
       if (generation === this.#generation) {
         this.#opening = null;
+        this.#settings.replaceChildren();
         const line = this.#add("p", "error");
         line.textContent = (error as Error).message;
       }
@@ -372,16 +434,30 @@ export class AcpChat extends HTMLElement {
     }
   }
 
-  #showSettings(settings: SessionOption[]): void {
-    this.#shown = settings;
+  /** An agent's menus as last seen; never seen: a model placeholder. */
+  #lastMenus(agent: string): SessionOption[] {
+    try {
+      const saved = JSON.parse(localStorage.getItem(MENUS_KEY + agent) ?? "null") as SessionOption[] | null;
+      if (Array.isArray(saved)) return saved;
+    } catch {
+      // storage off, or not ours
+    }
+    return [{ id: "model", name: "Model", category: "model", current: "…", values: [] }];
+  }
+
+  /** The menus; `waiting`: shown while the conversation opens, not usable yet. */
+  #showSettings(settings: SessionOption[], waiting = false): void {
+    if (!waiting) this.#shown = settings;
     this.#settings.replaceChildren();
+    this.#settings.classList.toggle("waiting", waiting);
     this.#closeModels();
     for (const option of settings) {
       const label = this.#settings.appendChild(document.createElement("label"));
       label.className = "setting";
       label.append(LABELS[option.category] ?? option.name);
       if (option.category === "model") {
-        label.append(this.#modelButton(option));
+        const button = label.appendChild(this.#modelButton(option));
+        if (waiting) button.disabled = true;
         continue;
       }
       const select = label.appendChild(document.createElement("select"));
@@ -390,7 +466,7 @@ export class AcpChat extends HTMLElement {
         if (value.description) entry.title = value.description;
       }
       select.value = option.current;
-      select.disabled = this.#answering !== null;
+      select.disabled = waiting || this.#answering !== null;
       select.addEventListener("change", () => void this.#change(option, select.value, select));
     }
   }
@@ -559,6 +635,164 @@ export class AcpChat extends HTMLElement {
     }
   }
 
+  /** The latest saved chat about `key`, opened; false when there's none (or no saved chats here). */
+  async reopen(key: string): Promise<boolean> {
+    try {
+      const { chats } = (await this.#call("GET", `chats?about=${encodeURIComponent(key)}`)) as {
+        chats: ChatSummary[];
+      };
+      if (!chats[0]) return false;
+      await this.openChat(chats[0].id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A saved chat: shown as it was, and ready to go on (resumed by its agent, or replayed to a new one). */
+  async openChat(id: string): Promise<void> {
+    const { chat } = (await this.#call("GET", `chats/${id}`)) as { chat: StoredChat };
+    this.stop();
+    if (this.#session && this.#session !== id)
+      void this.#call("DELETE", `sessions/${this.#session}`).catch(() => {});
+    const generation = ++this.#generation;
+    this.#hideHistory();
+    this.#startedWith = chat.context;
+    this.#about = chat.about ?? null;
+    this.dispatchEvent(new CustomEvent("about", { detail: this.#about }));
+    if ([...this.#picker.options].some((option) => option.value === chat.agent && !option.disabled)) {
+      this.#picker.value = chat.agent; // no change event: that would start a new conversation
+    }
+    this.#log.replaceChildren(this.#hint);
+    this.#hint.hidden = chat.messages.length > 0;
+    for (const message of chat.messages) this.#showStored(message);
+    this.#log.scrollTop = this.#log.scrollHeight;
+    this.#session = id;
+    this.#opening = (async () => {
+      this.#showSettings(this.#lastMenus(chat.agent), true);
+      try {
+        const opened = (await this.#call("POST", `sessions/${id}/open`, {})) as {
+          settings: SessionOption[];
+          resumed: boolean;
+        };
+        if (generation !== this.#generation) return null;
+        this.#showSettings(opened.settings);
+        if (!opened.resumed) this.#note("Picked up with the chat so far: the agent didn't remember it.");
+        return id;
+      } catch (error) {
+        if (generation === this.#generation) {
+          this.#settings.replaceChildren();
+          this.#note(`Can't go on with this chat: ${(error as Error).message}`);
+        }
+        return null;
+      }
+    })();
+  }
+
+  /** The saved chats, latest first, in place of the conversation: open one, or delete it. */
+  async showHistory(): Promise<void> {
+    let chats: ChatSummary[];
+    try {
+      chats = ((await this.#call("GET", "chats")) as { chats: ChatSummary[] }).chats;
+    } catch (error) {
+      this.#note(`No history: ${(error as Error).message}`);
+      return;
+    }
+    const past = this.#past;
+    past.replaceChildren();
+    const head = past.appendChild(document.createElement("div"));
+    head.className = "past-head";
+    head.append(Object.assign(document.createElement("strong"), { textContent: "Earlier chats" }));
+    const back = head.appendChild(
+      Object.assign(document.createElement("button"), { type: "button", textContent: "Back" }),
+    );
+    back.addEventListener("click", () => this.#hideHistory());
+    if (chats.length === 0) {
+      past.append(
+        Object.assign(document.createElement("p"), { className: "hint", textContent: "No saved chats yet." }),
+      );
+    }
+    const list = past.appendChild(document.createElement("ul"));
+    for (const summary of chats) {
+      const item = list.appendChild(document.createElement("li"));
+      if (summary.id === this.#session) item.className = "current";
+      const open = item.appendChild(document.createElement("button"));
+      open.type = "button";
+      open.className = "open";
+      open.append(
+        Object.assign(document.createElement("span"), { className: "title", textContent: summary.title }),
+      );
+      const label = this.#picker.querySelector<HTMLOptionElement>(
+        `option[value="${CSS.escape(summary.agent)}"]`,
+      );
+      const meta = [
+        summary.about?.label,
+        label?.textContent?.replace(/ \(not installed\)$/, "") ?? summary.agent,
+        when(summary.updated),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      open.append(Object.assign(document.createElement("span"), { className: "meta", textContent: meta }));
+      open.addEventListener(
+        "click",
+        () => void this.openChat(summary.id).catch((error: Error) => this.#note(error.message)),
+      );
+      const remove = item.appendChild(document.createElement("button"));
+      remove.type = "button";
+      remove.className = "delete";
+      remove.textContent = "Delete";
+      remove.title = "Delete this chat";
+      remove.addEventListener("click", () => {
+        // a second click deletes: it can't be undone
+        if (remove.dataset.sure !== "1") {
+          remove.dataset.sure = "1";
+          remove.textContent = "Delete for good?";
+          return;
+        }
+        void this.#call("DELETE", `chats/${summary.id}`).then(() => {
+          item.remove();
+          if (summary.id === this.#session)
+            this.start(this.#startedWith, undefined, this.#about ?? undefined);
+        });
+      });
+    }
+    this.#log.hidden = true;
+    past.hidden = false;
+  }
+
+  #hideHistory(): void {
+    this.#past.hidden = true;
+    this.#past.replaceChildren();
+    this.#log.hidden = false;
+  }
+
+  /** A saved message, shown as it was. */
+  #showStored(message: StoredChat["messages"][number]): void {
+    if (message.role === "user") {
+      this.#add("div", "user").textContent = message.text;
+      return;
+    }
+    const bubble = this.#add("div", "agent");
+    const tools = bubble.appendChild(document.createElement("ul"));
+    tools.className = "tools";
+    message.tools.forEach((tool, index) => {
+      const item = tools.appendChild(document.createElement("li"));
+      if (tool.status === "refused") {
+        item.className = "refused";
+        item.textContent = `✗ refused: ${toolName(tool.title)}`;
+        return;
+      }
+      new ToolLine(item).update({ type: "tool", id: String(index), ...tool });
+    });
+    if (message.text) {
+      const body = bubble.appendChild(document.createElement("div"));
+      body.className = "text";
+      body.innerHTML = markdown(message.text, this.cite);
+    }
+    if (message.stopped)
+      this.#note(message.stopped === "cancelled" ? "Stopped." : `Ended: ${message.stopped}`, bubble);
+  }
+
   async #loadAgents(): Promise<void> {
     try {
       const { agents } = (await this.#call("GET", "agents")) as { agents: AgentInfo[] };
@@ -574,6 +808,11 @@ export class AcpChat extends HTMLElement {
         option.textContent = agent.available ? agent.label : `${agent.label} (not installed)`;
         option.disabled = !agent.available;
       }
+      // History, when the server saves chats
+      void this.#call("GET", "chats").then(
+        () => (this.shadowRoot!.querySelector<HTMLButtonElement>(".history")!.hidden = false),
+        () => {},
+      );
       const usable = agents.filter((agent) => agent.available);
       this.#picker.value = usable.some((agent) => agent.id === saved) ? saved! : (usable[0]?.id ?? "");
       if (usable.length === 0) this.#hint.textContent = "No agent is installed.";
@@ -634,6 +873,17 @@ export class AcpChat extends HTMLElement {
 }
 
 const STATUS: Record<string, string> = { pending: "…", in_progress: "…", completed: "✓", failed: "✗" };
+
+/** When a chat was last used: "16:20" today, "yesterday 16:20", else "29 Nov". */
+function when(time: number): string {
+  const date = new Date(time);
+  const clock = date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return clock;
+  if (date.toDateString() === yesterday.toDateString()) return `yesterday ${clock}`;
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
 
 /** How much of a tool's answer shows when its line is opened. */
 const SHOWN = 6000;

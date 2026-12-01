@@ -14,6 +14,9 @@ import { Agent, AGENTS, type ChatEvent, type Setup } from "../src/index.ts";
 const args = process.argv.slice(2);
 const rootAt = args.indexOf("--root");
 const root = rootAt >= 0 ? args.splice(rootAt, 2)[1] : undefined;
+// --model: the model to ask each agent named for (opencode's free ones: opencode/big-pickle)
+const modelAt = args.indexOf("--model");
+const model = modelAt >= 0 ? args.splice(modelAt, 2)[1] : undefined;
 const ids = args.length > 0 ? args : Object.keys(AGENTS);
 
 const SECRET = "probe-secret-" + Math.random().toString(36).slice(2, 10);
@@ -44,7 +47,7 @@ for (const id of ids) {
   console.log(`\n=== ${id}`);
   let agent: Agent | undefined;
   try {
-    agent = await Agent.start(AGENTS[id]!({ root }), { cwd: work, setup });
+    agent = await Agent.start(AGENTS[id]!({ root, model }), { cwd: work, setup });
     console.log(`started ${agent.name}`);
     const session = await agent.newSession();
     const tools: string[] = [];

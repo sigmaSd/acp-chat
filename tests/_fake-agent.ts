@@ -70,6 +70,13 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
       settings.set(sessionId, { model: "mini", effort: "low", mode: "agent" });
       return { sessionId, configOptions: configOptions(sessionId) };
     }
+    if (method === "session/resume") {
+      // like a real agent after a restart: it has its own copy of the session, unless it lost it
+      if (String(p.sessionId).startsWith("gone")) throw new Error(`no session ${p.sessionId}`);
+      if (!settings.has(p.sessionId))
+        settings.set(p.sessionId, { model: "mini", effort: "low", mode: "agent" });
+      return { configOptions: configOptions(p.sessionId) };
+    }
     if (method === "session/set_config_option") {
       const current = settings.get(p.sessionId)!;
       if (!(p.configId in current)) throw new Error(`no option ${p.configId}`);

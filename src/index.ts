@@ -23,4 +23,6 @@ export { AGENTS, claude, codex, findBin, opencode } from "./agents.ts";
 export type { AgentOptions } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";
+export { ChatStore, replay } from "./store.ts";
+export type { About, ChatSummary, StoredChat, StoredMessage, StoredTool } from "./store.ts";
 export type { AgentInfo, ChatServer, ChatServerOptions, WireEvent } from "./server.ts";
