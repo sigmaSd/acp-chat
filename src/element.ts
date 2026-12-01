@@ -808,9 +808,9 @@ export class AcpChat extends HTMLElement {
     this.#log.replaceChildren(this.#hint);
     this.#hint.hidden = chat.messages.length > 0;
     for (const message of chat.messages) this.#showStored(message);
-    if (answering) this.#note("Still answering here: open this chat again in a moment for the answer.");
     this.#log.scrollTop = this.#log.scrollHeight;
     this.#session = id;
+    if (answering) void this.#awaitAnswer(id, chat.messages.length, generation);
     this.#opening = (async () => {
       this.#showSettings(this.#lastMenus(chat.agent), true);
       try {
@@ -830,6 +830,47 @@ export class AcpChat extends HTMLElement {
         return null;
       }
     })();
+  }
+
+  /**
+   * An answer that went on without this page (it was reloaded, or opened the chat from the History while
+   * the agent was still writing): shown as being written, Stop working and Send waiting, and put in place
+   * once it's saved. The server has no way to join an answer half-way, so it asks every couple of seconds.
+   */
+  async #awaitAnswer(id: string, shown: number, generation: number): Promise<void> {
+    const bubble = this.#add("div", "agent");
+    const thinking = bubble.appendChild(document.createElement("div"));
+    thinking.className = "thinking";
+    thinking.textContent = "Still answering";
+    const waiting = new AbortController();
+    this.#answering = waiting;
+    this.#busy(true);
+    const current = () => generation === this.#generation && !waiting.signal.aborted;
+    try {
+      while (current()) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        if (!current()) break;
+        let state: { chat: StoredChat; answering: boolean };
+        try {
+          state = (await this.#call("GET", `chats/${id}`)) as typeof state;
+        } catch {
+          continue; // the server is restarting, say: ask again
+        }
+        if (state.answering || !current()) continue;
+        bubble.remove();
+        for (const message of state.chat.messages.slice(shown)) this.#showStored(message);
+        break;
+      }
+    } finally {
+      if (waiting.signal.aborted && generation === this.#generation) {
+        thinking.remove();
+        this.#note("Stopped.", bubble);
+      }
+      if (this.#answering === waiting) {
+        this.#answering = null;
+        this.#busy(false);
+      }
+    }
   }
 
   /**
