@@ -271,3 +271,27 @@ test("models: a catalogue that failed once is read again with the next session",
     agent.close();
   }
 });
+
+test("tools: a call's arguments and answer come through, however the agent sends them", async () => {
+  const agent = await Agent.start(fake(), { cwd, setup });
+  try {
+    const events = (await collect((await agent.newSession()).prompt("calls"))).filter(
+      (event) => event.type === "tool",
+    );
+    expect(events).toEqual([
+      { type: "tool", id: "c1", title: "digest: thread", status: "pending" },
+      { type: "tool", id: "c1", title: "", status: "", input: { ref: "hn/1" } },
+      { type: "tool", id: "c1", title: "", status: "completed", output: "the thread" },
+      {
+        type: "tool",
+        id: "x1",
+        title: "mcp.digest.sql",
+        status: "in_progress",
+        input: { query: "SELECT 1" },
+      },
+      { type: "tool", id: "x1", title: "", status: "completed", output: "1" },
+    ]);
+  } finally {
+    agent.close();
+  }
+});

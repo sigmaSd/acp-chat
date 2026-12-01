@@ -57,6 +57,16 @@ const STYLE = `
 .tools { list-style: none; margin: 0 0 .45rem; padding: 0; font-size: .78rem; color: var(--_muted); }
 .tools li { margin: .1rem 0; }
 .tools .refused { color: var(--_error); }
+.tools summary { cursor: pointer; list-style: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tools summary::-webkit-details-marker { display: none; }
+.tools summary:hover { color: var(--chat-text, CanvasText); }
+.tools .arg { opacity: .75; }
+.tools .call { margin: .3rem 0 .5rem 1rem; padding: .45rem .6rem; border: 1px solid var(--_line); border-radius: 8px;
+  background: var(--_surface); color: var(--chat-text, CanvasText); }
+.tools .call b { display: block; font-size: .72rem; font-weight: 600; color: var(--_muted); margin: .25rem 0 .15rem; }
+.tools .call b:first-child { margin-top: 0; }
+.tools .call pre { margin: 0; max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-size: .75rem; }
 .thinking { color: var(--_muted); font-size: .85rem; }
 .thinking::after { content: "…"; display: inline-block; animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .2; } }
@@ -249,7 +259,7 @@ export class AcpChat extends HTMLElement {
     const thinking = bubble.appendChild(document.createElement("div"));
     thinking.className = "thinking";
     thinking.textContent = "Thinking";
-    const toolLines = new Map<string, HTMLLIElement>();
+    const toolLines = new Map<string, ToolLine>();
     const answering = new AbortController();
     this.#answering = answering;
     this.#busy(true);
@@ -287,14 +297,12 @@ export class AcpChat extends HTMLElement {
               body.innerHTML = markdown(written, this.cite);
             } else if (event.type === "tool") {
               toolSinceText = true;
-              let item = toolLines.get(event.id);
-              if (!item) {
-                item = tools.appendChild(document.createElement("li"));
-                toolLines.set(event.id, item);
+              let line = toolLines.get(event.id);
+              if (!line) {
+                line = new ToolLine(tools.appendChild(document.createElement("li")));
+                toolLines.set(event.id, line);
               }
-              const title = event.title || item.dataset.title || "a tool";
-              item.dataset.title = title;
-              item.textContent = `${STATUS[event.status] ?? "·"} ${toolName(title)}`;
+              line.update(event);
             } else if (event.type === "refused") {
               const item = tools.appendChild(document.createElement("li"));
               item.className = "refused";
@@ -626,6 +634,72 @@ export class AcpChat extends HTMLElement {
 }
 
 const STATUS: Record<string, string> = { pending: "…", in_progress: "…", completed: "✓", failed: "✗" };
+
+/** How much of a tool's answer shows when its line is opened. */
+const SHOWN = 6000;
+
+/**
+ * One tool call in an answer: a line with its state, its name and its main argument ("✓ digest: thread
+ * hn/123"); clicking it opens what it was asked and its answer.
+ * Built with text only: the arguments and answers can hold anything.
+ */
+class ToolLine {
+  #summary: HTMLElement;
+  #call: HTMLElement;
+  #title = "";
+  #status = "";
+  #input: Record<string, unknown> | undefined;
+  #output: string | undefined;
+
+  constructor(item: HTMLLIElement) {
+    const details = item.appendChild(document.createElement("details"));
+    this.#summary = details.appendChild(document.createElement("summary"));
+    this.#call = details.appendChild(document.createElement("div"));
+    this.#call.className = "call";
+  }
+
+  update(event: Extract<WireEvent, { type: "tool" }>): void {
+    // an update may carry only part of it: keep what came before
+    this.#title = event.title || this.#title || "a tool";
+    this.#status = event.status || this.#status;
+    this.#input = event.input ?? this.#input;
+    this.#output = event.output ?? this.#output;
+
+    const argument = this.#input ? argumentsLine(this.#input) : "";
+    this.#summary.replaceChildren(`${STATUS[this.#status] ?? "·"} ${toolName(this.#title)}`);
+    if (argument) {
+      const arg = this.#summary.appendChild(document.createElement("span"));
+      arg.className = "arg";
+      arg.textContent = ` ${argument.length > 80 ? `${argument.slice(0, 79)}…` : argument}`;
+    }
+    const asked = this.#input ? JSON.stringify(this.#input, null, 2) : "";
+    const answer =
+      this.#output ?? (this.#status === "completed" || this.#status === "failed" ? "" : "(not yet)");
+    const parts: HTMLElement[] = [];
+    const part = (label: string, text: string) => {
+      parts.push(Object.assign(document.createElement("b"), { textContent: label }));
+      parts.push(Object.assign(document.createElement("pre"), { textContent: text }));
+    };
+    if (asked) part("Asked", asked);
+    if (answer) {
+      part(
+        "Answer",
+        answer.length > SHOWN
+          ? `${answer.slice(0, SHOWN)}\n… (${answer.length - SHOWN} more characters)`
+          : answer,
+      );
+    }
+    this.#call.replaceChildren(...parts);
+  }
+}
+
+/** A call's arguments on one line: the values, as they'd be typed (`hn/123`, `2026-11-30, hn`). */
+function argumentsLine(input: Record<string, unknown>): string {
+  return Object.values(input)
+    .map((value) => (typeof value === "string" ? value : JSON.stringify(value)))
+    .join(", ")
+    .replace(/\s+/g, " ");
+}
 
 /** `mcp__digest__thread` (Claude), `mcp.digest.thread` (Codex) → `digest: thread`. */
 function toolName(title: string): string {

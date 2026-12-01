@@ -5,6 +5,7 @@
 //   "die"        exits mid-answer
 //   "show"       answers with what session/new got and the environment it was started with
 //   "settings"   answers with the session's settings (model, effort, mode), as id=value
+//   "calls"      reports two tool calls, one as Claude sends them and one as Codex does
 //   anything else: echoes it
 // Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
 
@@ -113,6 +114,38 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
         say("partial");
         setTimeout(() => process.exit(3), 20);
         return new Promise(() => {});
+      } else if (text.endsWith("calls")) {
+        const update = (fields: Record<string, unknown>) =>
+          peer.notify("session/update", { sessionId: p.sessionId, update: fields });
+        // Claude: arguments in a later update, the answer as ACP contents
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "c1",
+          title: "digest: thread",
+          status: "pending",
+          rawInput: {},
+        });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "c1", rawInput: { ref: "hn/1" } });
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "c1",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "the thread" } }],
+        });
+        // Codex: arguments wrapped, the answer in rawOutput as a string
+        update({
+          sessionUpdate: "tool_call",
+          toolCallId: "x1",
+          title: "mcp.digest.sql",
+          status: "in_progress",
+          rawInput: { server: "digest", tool: "sql", arguments: { query: "SELECT 1" } },
+        });
+        update({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "x1",
+          status: "completed",
+          rawOutput: JSON.stringify({ result: { content: [{ type: "text", text: "1" }] }, error: null }),
+        });
       } else if (text.endsWith("settings")) {
         say(
           Object.entries(settings.get(p.sessionId)!)

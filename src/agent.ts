@@ -73,7 +73,16 @@ export type AgentSpec = {
 export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "thought"; text: string }
-  | { type: "tool"; id: string; title: string; status: string }
+  | {
+      type: "tool";
+      id: string;
+      title: string;
+      status: string;
+      /** The call's arguments, once the agent sends them. */
+      input?: Record<string, unknown>;
+      /** What the tool answered, as text, once it has. */
+      output?: string;
+    }
   | { type: "refused"; title: string }
   | { type: "end"; stopReason: string };
 
@@ -95,10 +104,13 @@ export type StartOptions = {
 type SessionUpdate = {
   sessionUpdate: string;
   configOptions?: unknown[];
-  content?: { type: string; text?: string };
+  /** A message chunk's {type, text}; a tool call's list of contents. */
+  content?: unknown;
   toolCallId?: string;
   title?: string;
   status?: string;
+  rawInput?: unknown;
+  rawOutput?: unknown;
 };
 
 /**
@@ -458,18 +470,73 @@ function parseOptions(raw: unknown[] | undefined): SessionOption[] {
 function toEvent(update: SessionUpdate): ChatEvent | null {
   switch (update.sessionUpdate) {
     case "agent_message_chunk":
-      return update.content?.type === "text" ? { type: "text", text: update.content.text ?? "" } : null;
-    case "agent_thought_chunk":
-      return update.content?.type === "text" ? { type: "thought", text: update.content.text ?? "" } : null;
+    case "agent_thought_chunk": {
+      const chunk = update.content as { type?: string; text?: string } | undefined;
+      if (chunk?.type !== "text") return null;
+      return {
+        type: update.sessionUpdate === "agent_message_chunk" ? "text" : "thought",
+        text: chunk.text ?? "",
+      };
+    }
     case "tool_call":
-    case "tool_call_update":
+    case "tool_call_update": {
+      const input = toolInput(update.rawInput);
+      const output = toolOutput(update.content) ?? toolOutput(update.rawOutput);
       return {
         type: "tool",
         id: update.toolCallId ?? "",
         title: update.title ?? "",
         status: update.status ?? (update.sessionUpdate === "tool_call" ? "pending" : ""),
+        ...(input ? { input } : {}),
+        ...(output !== undefined ? { output } : {}),
       };
+    }
     default:
       return null;
   }
+}
+
+/**
+ * A call's arguments as each agent sends them: Claude its arguments as they are, Codex wrapped in
+ * {server, tool, arguments}. Nothing yet (Claude's first `{}`): undefined.
+ */
+function toolInput(raw: unknown): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const record = raw as Record<string, unknown>;
+  const args =
+    "arguments" in record && record.arguments && typeof record.arguments === "object"
+      ? (record.arguments as Record<string, unknown>)
+      : record;
+  return Object.keys(args).length > 0 ? args : undefined;
+}
+
+/**
+ * What a tool answered, as text: ACP's contents ([{type: "content", content: {type: "text", text}}]), MCP's
+ * ([{type: "text", text}]), Codex's {result: {content}, error}, or a string of any of these.
+ */
+function toolOutput(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === "string") {
+    try {
+      return toolOutput(JSON.parse(raw)) ?? raw;
+    } catch {
+      return raw;
+    }
+  }
+  if (Array.isArray(raw)) {
+    const texts = raw.flatMap((item: unknown) => {
+      const entry = item as { type?: string; text?: unknown; content?: { type?: string; text?: unknown } };
+      if (entry?.type === "text" && typeof entry.text === "string") return [entry.text];
+      if (entry?.type === "content" && typeof entry.content?.text === "string") return [entry.content.text];
+      return [];
+    });
+    return texts.length > 0 ? texts.join("\n") : undefined;
+  }
+  if (typeof raw === "object") {
+    const record = raw as { result?: { content?: unknown }; error?: unknown };
+    if (record.error)
+      return `Error: ${typeof record.error === "string" ? record.error : JSON.stringify(record.error)}`;
+    if (record.result) return toolOutput(record.result.content);
+  }
+  return undefined;
 }
