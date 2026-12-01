@@ -89,30 +89,30 @@
           <h3>Images and dictation</h3>
           <p>
             Questions can carry images for the agent to read, and speech can be written into the message box
-            by a local Whisper.
+            by a speech-to-text engine running on your own machine.
           </p>
         </div>
       </section>
 
       <h2 id="start">Get started</h2>
       <p>Install it, with the agents you want beside it (opencode goes on the PATH):</p>
-      <pre><code>npm install @sigmasd/acp-chat
-npm install @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp</code></pre>
+      <pre><code class="shell"><span class="f">npm</span> <span class="k">install</span> <span class="s">@sigmasd/acp-chat</span>
+<span class="f">npm</span> <span class="k">install</span> <span class="s">@agentclientprotocol/claude-agent-acp</span> <span class="s">@agentclientprotocol/codex-acp</span></code></pre>
       <p>On your server, give the chat its routes:</p>
-      <pre><code>import { chatServer, claude, codex, opencode } from "@sigmasd/acp-chat";
+      <pre><code class="js"><span class="k">import</span> { chatServer, claude, codex, opencode } <span class="k">from</span> <span class="s">&quot;@sigmasd/acp-chat&quot;</span>;
 
-const chat = chatServer({
-  agents: [claude({ root }), codex({ root }), opencode({ root })],
-  cwd: emptyFolder, // where the agents work: an empty folder
-  setup: { instructions: "You help with …", toolServers: [myTools] },
-  store: "data/chats", // saved chats
+<span class="k">const</span> chat = <span class="f">chatServer</span>({
+  agents: [<span class="f">claude</span>({ root }), <span class="f">codex</span>({ root }), <span class="f">opencode</span>({ root })],
+  cwd: emptyFolder, <span class="c">// where the agents work: an empty folder</span>
+  setup: { instructions: <span class="s">&quot;You help with …&quot;</span>, toolServers: [myTools] },
+  store: <span class="s">&quot;data/chats&quot;</span>, <span class="c">// saved chats</span>
 });
 
-// in your request handler, before your own routes (null: not a chat route)
-const response = await chat.handle(request);</code></pre>
+<span class="c">// in your request handler, before your own routes (null: not a chat route)</span>
+<span class="k">const</span> response = <span class="k">await</span> chat.<span class="f">handle</span>(request);</code></pre>
       <p>And on your page:</p>
-      <pre><code>&lt;acp-chat endpoint="/chat/" hint="Ask about this page."&gt;&lt;/acp-chat&gt;
-&lt;script type="module" src="/chat/element.js"&gt;&lt;/script&gt;</code></pre>
+      <pre><code class="html">&lt;<span class="t">acp-chat</span> <span class="a">endpoint</span>=<span class="s">&quot;/chat/&quot;</span> <span class="a">hint</span>=<span class="s">&quot;Ask about this page.&quot;</span>&gt;&lt;/<span class="t">acp-chat</span>&gt;
+&lt;<span class="t">script</span> <span class="a">type</span>=<span class="s">&quot;module&quot;</span> <span class="a">src</span>=<span class="s">&quot;/chat/element.js&quot;</span>&gt;&lt;/<span class="t">script</span>&gt;</code></pre>
       <p>
         Your tools are a small script (<code>serveTools</code>) or served by your own server over HTTP. Check
         who is asking before the chat routes: they run the user's own agents. The

@@ -4,7 +4,7 @@ Chat with Claude, Codex or opencode from a Node app, through the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), with the agent limited to the app's own
 tools. The app uses your subscriptions through the agents themselves; no model API keys.
 
-```
+```sh
 npm install @sigmasd/acp-chat
 ```
 
@@ -208,7 +208,7 @@ Every one of these is a coding agent with its own shell, file and web tools, and
 
 New agent versions add tools, so check after updating an adapter or an agent:
 
-```
+```sh
 node tools/probe.ts --root path/to/your-app        # all three; or name some: claude codex
 node tools/probe.ts --root path/to/your-app --model opencode/big-pickle opencode   # opencode, a free model
 ```
