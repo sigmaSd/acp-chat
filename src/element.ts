@@ -8,6 +8,7 @@
 //   chat.refs = { pattern, link }                    words in answers that become links as written (2:255)
 //   chat.context = () => "…"                         what the page shows now, sent with each message
 //   chat.check = (passage, sources) => verdict       checks each right-to-left passage of a finished answer
+//   <acp-chat maximizable>, chat.maximized            a button to make the chat bigger: a "maximize" event
 //   chat.start(context, question?, about?)           a new conversation about something, optionally asked
 //   chat.reopen(key)                                 the latest saved chat about `key`; false when none
 //
@@ -292,6 +293,7 @@ export class AcpChat extends HTMLElement {
     <select aria-label="Agent" title="Which agent answers"></select>
     <span class="settings"></span>
     <span class="buttons">
+      <button type="button" class="icon maximize" part="maximize" hidden></button>
       <button type="button" class="history" title="Earlier chats" hidden>History</button>
       <button type="button" class="new" title="Start over">New chat</button>
       <button type="submit" class="send">Send</button>
@@ -360,7 +362,38 @@ export class AcpChat extends HTMLElement {
     if (this.#loaded) return;
     this.#loaded = true;
     this.#hint.textContent = this.getAttribute("hint") ?? "Ask anything.";
+    // the page said it can give the chat more room: offer it
+    if (this.hasAttribute("maximizable")) {
+      const button = this.shadowRoot!.querySelector<HTMLButtonElement>(".maximize")!;
+      button.hidden = false;
+      button.addEventListener("click", () => (this.maximized = !this.maximized));
+      this.#drawMaximize();
+    }
     this.#agentsLoaded = this.#loadAgents();
+  }
+
+  /**
+   * The chat made big, or back: the button shows it, and the page gets a "maximize" event (`detail`: the
+   * new state) and decides what it means for its layout. Offered when the element has `maximizable`.
+   */
+  get maximized(): boolean {
+    return this.hasAttribute("maximized");
+  }
+
+  set maximized(on: boolean) {
+    if (on === this.maximized) return;
+    this.toggleAttribute("maximized", on);
+    this.#drawMaximize();
+    this.dispatchEvent(new CustomEvent("maximize", { detail: on }));
+  }
+
+  #drawMaximize(): void {
+    const button = this.shadowRoot!.querySelector<HTMLButtonElement>(".maximize")!;
+    const on = this.maximized;
+    button.innerHTML = on ? RESTORE_ICON : MAXIMIZE_ICON;
+    button.title = on ? "Back to the usual size" : "Make the chat bigger";
+    button.setAttribute("aria-label", button.title);
+    button.setAttribute("aria-pressed", String(on));
   }
 
   /** True while nothing has been asked in this conversation. */
@@ -1342,6 +1375,8 @@ const COPY_ICON = ICON(
 );
 const CHECK_ICON = ICON('<path d="M20 6 9 17l-5-5"/>');
 const BACK_ICON = ICON('<path d="M19 12H5M12 19l-7-7 7-7"/>');
+const MAXIMIZE_ICON = ICON('<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>');
+const RESTORE_ICON = ICON('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>');
 const MORE_ICON = ICON(
   '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 );

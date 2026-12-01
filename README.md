@@ -84,6 +84,9 @@ A page the user moves around in can say more, as it goes:
   from the history), each right-to-left passage is checked against what that answer's tools returned, and the
   verdict shows beside it (✓ or ⚠ and the note). A model may retype a quote instead of copying it; this is
   where the page catches it.
+- `<acp-chat maximizable>`: a button to make the chat bigger. It sets `maximized` (an attribute and a property)
+  and fires a `maximize` event (`detail`: the new state); what bigger means is the page's to decide. Hide it
+  where it makes no sense with `acp-chat::part(maximize) { display: none }`.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. The history fires none.
 
