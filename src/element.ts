@@ -24,7 +24,8 @@
 //
 // A link goes to http or https (a new tab), or to `#…` in the page itself. Each tool call of an answer
 // being written fires a "tool" event (`detail`: ToolEvent, what's known of it so far), so the page can
-// follow along: open what a tool looked up, say. Calls shown from the history fire none.
+// follow along: open what a tool looked up, say. So do the calls of an answer the panel waited for (it went on
+// while the page was away: a reload); calls shown from the history fire none.
 //
 // Text in a right-to-left script (Arabic, Hebrew…) runs right to left, each paragraph in the direction of
 // its first words, and in the page's --chat-rtl-font at --chat-rtl-size where it sets them. Once an answer
@@ -827,7 +828,27 @@ export class AcpChat extends HTMLElement {
         }
         if (state.answering || !current()) continue;
         bubble.remove();
-        for (const message of state.chat.messages.slice(shown)) this.#showStored(message);
+        const arrived = state.chat.messages.slice(shown);
+        for (const message of arrived) this.#showStored(message);
+        // This answer was awaited here, not read from the history: its tool calls reach the page as live ones
+        // do (a tool that opens something for the reader should open it now).
+        arrived.forEach((message, at) => {
+          if (message.role !== "agent") return;
+          const tools = message.parts
+            ? message.parts.flatMap((part) => ("tool" in part ? [part.tool] : []))
+            : message.tools;
+          tools.forEach((tool, index) => {
+            if (tool.status === "refused") return;
+            const detail: ToolEvent = {
+              id: `${id}:${shown + at}:${index}`,
+              title: tool.title,
+              status: tool.status,
+              ...(tool.input ? { input: tool.input } : {}),
+              ...(tool.output !== undefined ? { output: tool.output } : {}),
+            };
+            this.dispatchEvent(new CustomEvent<ToolEvent>("tool", { detail }));
+          });
+        });
         break;
       }
     } finally {
