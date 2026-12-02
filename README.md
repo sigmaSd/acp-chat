@@ -241,9 +241,36 @@ For example, listen on 127.0.0.1 only, check the Host header, and require a toke
 | `codex` | `codex-acp`, which bundles its own Codex (~175 MB) | `@agentclientprotocol/codex-acp` |
 | `opencode` | `opencode acp`, built in | nothing (opencode on PATH) |
 
-`findBin` looks for the adapter in the app's `node_modules/.bin` (pass `root`), then on PATH. Each takes
+`findBin` looks for the adapter in the app's `node_modules/.bin` (pass `root`), then on PATH, then where
+installers put programs (`~/.local/bin`, `~/.opencode/bin`, npm's global folder, nvm's…: `programFolders`).
+An app started from the desktop's menu gets the session's PATH, which often lacks those. Each takes
 `{ model }` in the agent's own naming. A local model works through opencode, configured with a local
 provider (llama.cpp, Ollama, LM Studio).
+
+An agent that isn't installed is listed as such, and starting it fails with where to get it (`install` on
+the spec: `INSTALL`). With none installed, the panel says so and links each one.
+
+### In a packaged app (Electron, a single-file bundle)
+
+A desktop app doesn't want 800 MB of Claude Code and Codex inside its installer, nor Node: the user has
+their own `claude` or `codex`, signed in to their subscription. Bundle the adapters' scripts (their
+`dist/index.js`, packed into one file each) and give them as `adapter`:
+
+```ts
+claude({ adapter: join(appDir, "claude-agent-acp.mjs"), node: process.execPath });
+codex({ adapter: join(appDir, "codex-acp.mjs"), node: process.execPath });
+opencode(); // speaks ACP itself
+```
+
+The adapter then runs on `node` (in Electron, its own executable, run as Node: `ELECTRON_RUN_AS_NODE` is
+set for it) over the user's program, found with `findProgram` (or given as `program`), through
+`CLAUDE_CODE_EXECUTABLE` and `CODEX_PATH`. Not found, the agent is offered as not installed. Put the adapter
+scripts where other processes can read them (outside an asar archive: electron-builder's `asarUnpack`).
+
+Bundling acp-chat itself needs nothing more: the panel's code is inside the server's (`chatServer` serves
+it). Dictation's engine is native (transcribe.cpp through koffi), so it can't be bundled: ship
+`dist/speech-worker.mjs` with `transcribe-cpp`, `koffi` and their packages for the system in a
+`node_modules` beside it, and give its path as `speech({ worker })`.
 
 ## Locked down to the app's tools
 
@@ -282,7 +309,8 @@ web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, cod
 
 Install `@sigmasd/acp-chat` from npm (Node 24.11 or later), and the agents you want beside it: the adapters
 `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`, opencode on the PATH. The
-package is built JavaScript with its types (`vp pack`, dist/); `chatServer` serves the panel as one file.
+package is built JavaScript with its types (`vp pack`, dist/); `chatServer` serves the panel as one file,
+from inside its own code, so an app may bundle the package (above: in a packaged app).
 
 Working on acp-chat itself, an app can link this folder instead (`pnpm add acp-chat@link:../acp-chat`): a
 linked package resolves outside `node_modules`, so Node runs the TypeScript sources as they are.

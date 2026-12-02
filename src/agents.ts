@@ -14,10 +14,17 @@
 // An app whose setup allows the web (`web: true`) gets each agent's own web tools back: Claude's WebSearch
 // and WebFetch, Codex's live search, opencode's websearch and webfetch.
 //
-// The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first.
+// The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first,
+// then on PATH, then where installers put programs (`programFolders`).
+//
+// A packaged app (Electron, a single-file bundle) doesn't carry node_modules, nor the adapters' own copies of
+// Claude Code and Codex (some 800 MB). It bundles the small adapter scripts and gives them as `adapter`: they
+// run on `node` (Electron's own, as Node) over the user's own `claude` or `codex`, found where it was
+// installed and signed in to their subscription. Not found, the agent is offered as not installed, with
+// `install`, where to get it.
 
 import { execFile } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { AgentSpec, ModelFacts, Setup } from "./agent.ts";
@@ -54,13 +61,79 @@ export type AgentOptions = {
   root?: string;
   /** A model to ask for, in the agent's own naming. */
   model?: string;
+  /**
+   * Claude and Codex: the adapter's script, bundled with the app (its `dist/index.js` packed into one file),
+   * run on `node` over the user's own program instead of the adapter's own copy of it.
+   */
+  adapter?: string;
+  /**
+   * The Node that runs `adapter`: this process's by default. In Electron, Electron's executable, run as Node
+   * (ELECTRON_RUN_AS_NODE is set for it).
+   */
+  node?: string;
+  /** The user's own `claude` or `codex`, if not found by `findProgram`. */
+  program?: string;
 };
+
+/** Where to get each agent's program. */
+export const INSTALL = {
+  claude: "https://github.com/anthropics/claude-code",
+  codex: "https://github.com/openai/codex",
+  opencode: "https://opencode.ai",
+};
+
+/**
+ * The adapter's command for a bundled `adapter`, over the user's `program` (named to the adapter by `variable`):
+ * null when there's no adapter given. Without the program, the bare name: offered as not installed.
+ */
+function overProgram(
+  options: AgentOptions,
+  name: string,
+  variable: string,
+): { command: string; args?: string[]; env?: Record<string, string> } | null {
+  if (!options.adapter) return null;
+  const program = options.program ?? findProgram(name);
+  if (!program) return { command: name };
+  const node = options.node ?? process.execPath;
+  return {
+    command: node,
+    args: [options.adapter],
+    env: {
+      [variable]: program,
+      // Electron's executable is Node only when told so
+      ...(process.versions.electron && node === process.execPath ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+    },
+  };
+}
+
+/** `spec` started as `run` says, with its environment added to what the setup gives. */
+function runAs(
+  spec: AgentSpec,
+  run: { command: string; args?: string[]; env?: Record<string, string> } | null,
+): AgentSpec {
+  if (!run) return spec;
+  const { env } = run;
+  return {
+    ...spec,
+    command: run.command,
+    ...(run.args ? { args: run.args } : {}),
+    prepare: (setup) => {
+      const prepared = spec.prepare(setup);
+      return env ? { ...prepared, env: { ...prepared.env, ...env } } : prepared;
+    },
+  };
+}
 
 /** Claude Code through its ACP adapter. */
 export function claude(options: AgentOptions = {}): AgentSpec {
+  return runAs(claudeSpec(options), overProgram(options, "claude", "CLAUDE_CODE_EXECUTABLE"));
+}
+
+function claudeSpec(options: AgentOptions): AgentSpec {
   return {
     id: "claude",
     label: "Claude",
+    install: INSTALL.claude,
     command: options.command ?? findBin("claude-agent-acp", options.root),
     // Its "auto" mode runs tools without asking; "default" asks, so the app's policy sees every call.
     sessionOptions: { mode: "default" },
@@ -83,9 +156,14 @@ export function claude(options: AgentOptions = {}): AgentSpec {
 
 /** Codex through its ACP adapter. */
 export function codex(options: AgentOptions = {}): AgentSpec {
+  return runAs(codexSpec(options), overProgram(options, "codex", "CODEX_PATH"));
+}
+
+function codexSpec(options: AgentOptions): AgentSpec {
   return {
     id: "codex",
     label: "Codex",
+    install: INSTALL.codex,
     command: options.command ?? findBin("codex-acp", options.root),
     // Its sessions open in "agent" mode, which may write in the working folder, whatever the config says.
     sessionOptions: { mode: "read-only" },
@@ -111,6 +189,7 @@ export function opencode(options: AgentOptions = {}): AgentSpec {
   return {
     id: "opencode",
     label: "opencode",
+    install: INSTALL.opencode,
     command,
     args: ["acp"],
     models: () => opencodeModels(command),
@@ -198,14 +277,57 @@ type OpencodeModel = {
 /** The agents this library knows, by id. */
 export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };
 
-/** `<root>/node_modules/.bin/<name>`, else the first `<name>` on PATH, else the bare name (spawn reports it). */
-export function findBin(name: string, root?: string): string {
-  const folders = [
-    ...(root ? [join(root, "node_modules", ".bin")] : []),
-    ...(process.env.PATH ?? "").split(delimiter),
-  ];
-  for (const folder of folders) {
-    const candidate = join(folder, name);
+/** Where a program is looked for. Defaults: this process's PATH, home folder and system. */
+export type Where = { path?: string; home?: string; platform?: NodeJS.Platform; appData?: string };
+
+/**
+ * The folders programs are looked in, in order: PATH, then where installers and package managers put them.
+ * An app started from the desktop's menu gets the session's PATH, which often lacks these.
+ */
+export function programFolders({
+  path = process.env.PATH ?? "",
+  home = homedir(),
+  platform = process.platform,
+  appData = process.env.APPDATA ?? "",
+}: Where = {}): string[] {
+  const at = (...parts: string[]) => join(home, ...parts);
+  const nvm = (() => {
+    try {
+      // the newest Node nvm installed: where `npm install -g` put them
+      const versions = readdirSync(at(".nvm", "versions", "node")).sort((a, b) =>
+        b.localeCompare(a, "en", { numeric: true }),
+      );
+      return versions.length ? [at(".nvm", "versions", "node", versions[0], "bin")] : [];
+    } catch {
+      return [];
+    }
+  })();
+  const usual =
+    platform === "win32"
+      ? [at(".local", "bin"), ...(appData ? [join(appData, "npm")] : []), at(".opencode", "bin")]
+      : [
+          at(".local", "bin"), // Claude Code's and Codex's installers
+          at(".claude", "local"), // Claude Code's older local install
+          at(".opencode", "bin"), // opencode's installer
+          at(".npm-global", "bin"),
+          at(".bun", "bin"),
+          at(".volta", "bin"),
+          ...nvm,
+          "/usr/local/bin",
+          "/opt/homebrew/bin",
+          "/usr/bin",
+        ];
+  return [...new Set([...path.split(platform === "win32" ? ";" : delimiter).filter(Boolean), ...usual])];
+}
+
+/**
+ * A program's full path, from `programFolders`, or null when it isn't installed. On Windows only an .exe:
+ * programs are started without a shell, which can't run npm's .cmd wrappers.
+ */
+export function findProgram(name: string, where: Where = {}): string | null {
+  const file = (where.platform ?? process.platform) === "win32" ? `${name}.exe` : name;
+  for (const folder of programFolders(where)) {
+    const candidate = join(folder, file);
     try {
       accessSync(candidate, constants.X_OK);
       return candidate;
@@ -213,5 +335,22 @@ export function findBin(name: string, root?: string): string {
       // not here
     }
   }
-  return name;
+  return null;
+}
+
+/**
+ * `<root>/node_modules/.bin/<name>`, else the program wherever it's installed (`findProgram`), else the bare
+ * name (spawn reports it; the chat offers the agent as not installed).
+ */
+export function findBin(name: string, root?: string): string {
+  if (root) {
+    const candidate = join(root, "node_modules", ".bin", name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // not a dependency of the app
+    }
+  }
+  return findProgram(name) ?? name;
 }

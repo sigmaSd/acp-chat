@@ -937,7 +937,25 @@ export class AcpChat extends HTMLElement {
       );
       const usable = agents.filter((agent) => agent.available);
       this.#picker.value = usable.some((agent) => agent.id === saved) ? saved! : (usable[0]?.id ?? "");
-      if (usable.length === 0) this.#hint.textContent = this.#say("noAgent");
+      if (usable.length === 0) {
+        // what to install, linked (in a new tab, or the system's browser in a desktop app)
+        const links = agents.flatMap((agent) => {
+          if (!agent.install || !agent.install.startsWith("https://")) return [];
+          const link = document.createElement("a");
+          link.href = agent.install;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = agent.id === "claude" ? "Claude Code" : agent.label;
+          return [link];
+        });
+        const list = document.createElement("span");
+        list.className = "install";
+        list.append(...links.flatMap((link, n) => (n ? [" · ", link] : [link])));
+        this.#hint.replaceChildren(
+          this.#say("noAgent"),
+          ...(links.length ? [document.createElement("br"), list] : []),
+        );
+      }
     } catch (error) {
       this.#hint.textContent = this.#say("unavailable", { error: (error as Error).message });
       this.#send.disabled = true;

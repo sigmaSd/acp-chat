@@ -14,6 +14,8 @@ export const STYLE = `
 .log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem;
   display: flex; flex-direction: column; gap: 1rem; }
 .hint { margin: auto; max-width: 22rem; text-align: center; color: var(--_muted); font-size: .9rem; }
+.hint .install { display: inline-block; margin-top: .5em; font-weight: 600; }
+.hint .install a { color: var(--_accent); }
 .check { display: inline-block; margin-inline: .3em; padding: 0 .4rem; border: 1px solid currentColor; border-radius: 999px;
   font: 600 .7rem/1.35 system-ui, sans-serif; vertical-align: middle; white-space: nowrap; text-decoration: none;
   color: var(--_accent); }

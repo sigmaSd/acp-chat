@@ -200,3 +200,31 @@ test("panel: the History lists the chats, only those about the same thing with h
     "first patient",
   ]);
 });
+
+test("panel: with no agent installed, it says so and links where to get each one", async () => {
+  server.close();
+  const missing = (id: string, label: string, install: string): AgentSpec => ({
+    ...fake,
+    id,
+    label,
+    command: id, // not a full path: not installed
+    install,
+  });
+  server = chatServer({
+    agents: [
+      missing("claude", "Claude", "https://github.com/anthropics/claude-code"),
+      missing("codex", "Codex", "https://github.com/openai/codex"),
+      missing("evil", "Evil", "javascript:alert(1)"),
+    ],
+    cwd,
+    setup,
+  });
+  const chat = await panel();
+  await until(() => ($(chat, ".hint")?.textContent ?? "").includes("No agent is installed"));
+  const links = $$(chat, ".hint .install a");
+  expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+    ["Claude Code", "https://github.com/anthropics/claude-code"],
+    ["Codex", "https://github.com/openai/codex"],
+  ]);
+  expect(links[0].getAttribute("target")).toBe("_blank");
+});

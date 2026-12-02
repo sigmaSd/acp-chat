@@ -61,6 +61,8 @@ export type AgentSpec = {
   label: string;
   command: string;
   args?: string[];
+  /** Where to get it (a web page), said when it isn't installed. */
+  install?: string;
   /**
    * Settings for every session, by option id, applied as it opens (Codex's read-only mode). One the
    * agent doesn't offer is skipped; one it offers but refuses fails the session.
@@ -214,7 +216,13 @@ export class Agent {
     });
     const failed = new Promise<never>((_, reject) => {
       child.once("error", (error) =>
-        reject(new Error(`${spec.label}: can't start "${spec.command}": ${error.message}`)),
+        reject(
+          new Error(
+            (error as NodeJS.ErrnoException).code === "ENOENT"
+              ? `${spec.label} isn't installed${spec.install ? `: get it at ${spec.install}` : ""} ("${spec.command}" not found)`
+              : `${spec.label}: can't start "${spec.command}": ${error.message}`,
+          ),
+        ),
       );
     });
     child.stderr!.setEncoding("utf8");

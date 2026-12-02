@@ -107,7 +107,8 @@ export type WireEvent =
   | { type: "app"; id: string; data: unknown };
 
 /** An agent as the page sees it. */
-export type AgentInfo = { id: string; label: string; available: boolean };
+/** An agent as the panel lists it: `install`, where to get it, for one that isn't installed. */
+export type AgentInfo = { id: string; label: string; available: boolean; install?: string };
 
 export type ChatServer = {
   /** The answer to a request under the prefix; null for any other request (not ours). */
@@ -310,6 +311,7 @@ export function chatServer(options: ChatServerOptions): ChatServer {
         label: spec.label,
         // findBin gives back the bare name when it found nothing
         available: isAbsolute(spec.command),
+        ...(spec.install ? { install: spec.install } : {}),
       }));
       return Response.json(
         {
@@ -794,6 +796,13 @@ function failure(status: number, message: string): Response {
 
 const scripts = new Map<string, string>();
 
+/**
+ * The element built into one file, put here by the package's build (tools/embed-element.ts, after vp pack), so
+ * an app that bundles acp-chat serves the panel with nothing to copy. In the sources, only the marker the build
+ * replaces (the panel is then built from element.ts as it's asked for).
+ */
+const BUILT_ELEMENT: string = "%%acp-chat: the element, embedded by tools/embed-element.ts%%";
+
 /** The element's own modules, as it imports them (nothing else under src/ is served). */
 const PAGE_MODULE = /^(?:strings|panel\/[a-z]+)\.ts$/;
 
@@ -802,6 +811,7 @@ const PAGE_MODULE = /^(?:strings|panel\/[a-z]+)\.ts$/;
  * itself, once. Null when there's no such file.
  */
 function script(file: string): string | null {
+  if (file === "element.ts" && !BUILT_ELEMENT.startsWith("%%acp-chat")) return BUILT_ELEMENT;
   let code = scripts.get(file);
   if (code === undefined) {
     let source: string;

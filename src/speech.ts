@@ -24,7 +24,11 @@
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 
-/** The engine's process: the TypeScript source here, or beside the built package (dist/, vp pack). */
+/**
+ * The engine's process: the TypeScript source here, or beside the built package (dist/, vp pack). An app that
+ * bundles acp-chat gives `worker` instead: a copy of dist/speech-worker.mjs it ships, with transcribe-cpp
+ * resolvable from that copy's folder (node_modules beside it, with koffi and the system's native packages).
+ */
 const WORKER =
   ["./speech-worker.ts", "./speech-worker.mjs"]
     .map((name) => new URL(name, import.meta.url))
@@ -64,6 +68,12 @@ export type SpeechOptions = {
   /** Minutes without dictation before the model is unloaded (freeing its memory): 10. */
   idleMinutes?: number;
   ffmpeg?: string;
+  /**
+   * The engine's script, when acp-chat is bundled into the app (so it isn't beside this code): a copy of the
+   * package's dist/speech-worker.mjs. Forked with this process's Node (in Electron's main process, Electron's
+   * own, as Node).
+   */
+  worker?: string;
   log?: (line: string) => void;
 };
 
@@ -88,7 +98,7 @@ export function speech(options: SpeechOptions): Speech {
 
   function started(): ChildProcess {
     if (worker?.connected) return worker;
-    const child = fork(WORKER, [options.backend ?? "auto"], {
+    const child = fork(options.worker ?? WORKER, [options.backend ?? "auto"], {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });

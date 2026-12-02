@@ -97,7 +97,9 @@ test("failure: an agent that dies mid-answer ends the stream with an error, not 
 
 test("failure: a command that doesn't exist is a clear error", async () => {
   const spec = { ...fake(), command: "/nonexistent/agent" };
-  await expect(Agent.start(spec, { cwd, setup })).rejects.toThrow(/can't start/);
+  await expect(Agent.start(spec, { cwd, setup })).rejects.toThrow(
+    `Fake isn't installed ("/nonexistent/agent" not found)`,
+  );
 });
 
 test("setup: tool servers, session options, environment and prompt instructions reach the agent", async () => {

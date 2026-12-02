@@ -123,7 +123,7 @@ test("server: refuses form posts, unknown agents and agents that can't start, wi
     expect(unknown!.status).toBe(400);
     const broken = await server.handle(call("sessions", { json: { agent: "missing" } }));
     expect(broken!.status).toBe(502);
-    expect(((await broken!.json()) as { error: string }).error).toMatch(/can't start/);
+    expect(((await broken!.json()) as { error: string }).error).toMatch(/isn.t installed/);
     expect((await server.handle(call("nothing")))!.status).toBe(404);
   } finally {
     server.close();

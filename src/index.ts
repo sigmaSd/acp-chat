@@ -21,8 +21,8 @@ export type {
   StartOptions,
   ToolServer,
 } from "./agent.ts";
-export { AGENTS, claude, codex, findBin, opencode } from "./agents.ts";
-export type { AgentOptions } from "./agents.ts";
+export { AGENTS, claude, codex, findBin, findProgram, INSTALL, opencode, programFolders } from "./agents.ts";
+export type { AgentOptions, Where } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";
 export { AnswerRecord, ChatStore, inOrder, replay, summary } from "./store.ts";
