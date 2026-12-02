@@ -70,8 +70,8 @@ export type SpeechOptions = {
   ffmpeg?: string;
   /**
    * The engine's script, when acp-chat is bundled into the app (so it isn't beside this code): a copy of the
-   * package's dist/speech-worker.mjs. Forked with this process's Node (in Electron's main process, Electron's
-   * own, as Node).
+   * package's dist/speech-worker.mjs, on disk (not inside an asar archive: its native libraries are loaded
+   * from real paths). Forked with this process's Node (in Electron, its own executable, run as Node).
    */
   worker?: string;
   log?: (line: string) => void;
@@ -101,6 +101,9 @@ export function speech(options: SpeechOptions): Speech {
     const child = fork(options.worker ?? WORKER, [options.backend ?? "auto"], {
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
+      // In Electron, fork starts Electron's executable: as a second app (Chromium's helper processes, a Dock
+      // icon on macOS) unless told to run as Node
+      ...(process.versions.electron ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } } : {}),
     });
     child.stderr!.setEncoding("utf8");
     child.stderr!.on("data", (chunk: string) => options.log?.(chunk.trimEnd()));

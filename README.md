@@ -270,7 +270,9 @@ scripts where other processes can read them (outside an asar archive: electron-b
 Bundling acp-chat itself needs nothing more: the panel's code is inside the server's (`chatServer` serves
 it). Dictation's engine is native (transcribe.cpp through koffi), so it can't be bundled: ship
 `dist/speech-worker.mjs` with `transcribe-cpp`, `koffi` and their packages for the system in a
-`node_modules` beside it, and give its path as `speech({ worker })`.
+`node_modules` beside it (flat: `transcribe-cpp`, `koffi`, `@koromix/koffi-<platform>-<arch>`,
+`@transcribe-cpp/<platform>-…`), outside any asar archive, and give its path as `speech({ worker })`. In
+Electron it runs as Node (`ELECTRON_RUN_AS_NODE`), not as a second app.
 
 ## Locked down to the app's tools
 
