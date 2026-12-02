@@ -228,3 +228,40 @@ test("panel: with no agent installed, it says so and links where to get each one
   ]);
   expect(links[0].getAttribute("target")).toBe("_blank");
 });
+
+test("panel: without its speech model, the microphone offers the download, shows it going, then works", async () => {
+  // a browser that can record (happy-dom can't)
+  const page = globalThis as unknown as { MediaRecorder?: unknown };
+  page.MediaRecorder ??= class {};
+  Object.defineProperty(navigator, "mediaDevices", { value: {}, configurable: true });
+  server.close();
+  let polls = -1; // -1: not started; then each look moves it on
+  const models = {
+    state: () =>
+      polls < 0
+        ? { missing: 1_560_000_000 }
+        : polls++ < 1
+          ? { missing: 1_560_000_000, downloading: { done: 780_000_000, total: 1_560_000_000 } }
+          : { missing: 0 },
+    start: () => void (polls = 0),
+  };
+  const transcribe = Object.assign(async () => "", { close() {}, models });
+  server = chatServer({ agents: [fake], cwd, setup, transcribe });
+  const chat = await panel();
+  const mic = $(chat, ".mic")!;
+  await until(() => !mic.hidden);
+  expect(mic.classList.contains("setup")).toBe(true);
+  expect(mic.title).toBe("Dictation: set it up");
+  mic.click();
+  const box = $(chat, ".mic-setup")!;
+  expect(box.hidden).toBe(false);
+  expect(box.textContent).toContain("1.56 GB");
+  $$(chat, ".mic-setup button")[0].click(); // Download
+  await until(() => box.querySelector("progress") !== null);
+  await until(() => box.hidden === true, 8000);
+  expect(mic.classList.contains("setup")).toBe(false);
+  expect(mic.title).toBe("Dictate: speak, then press again (Esc cancels)");
+  expect($$(chat, ".note").map((note) => note.textContent)).toContain(
+    "Dictation is ready: press the microphone and speak.",
+  );
+});

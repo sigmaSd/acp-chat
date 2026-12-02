@@ -46,6 +46,7 @@ import type { About, AnswerPart, ChatSummary, StoredChat } from "./store.ts";
 import { ENGLISH, fill, stringsFor, type Strings } from "./strings.ts";
 import { AnswerView } from "./panel/answer.ts";
 import { Dictation } from "./panel/dictation.ts";
+import type { ModelsState } from "./models.ts";
 import { History } from "./panel/history.ts";
 import { problem } from "./panel/http.ts";
 import {
@@ -181,6 +182,7 @@ export class AcpChat extends HTMLElement {
     <label class="setting"><span class="agent-label"></span><select class="agents"></select></label>
     <span class="settings"></span>
   </div>
+  <div class="mic-setup" role="status" hidden></div>
   <div class="card">
     <textarea rows="1" dir="auto"></textarea>
     <div class="row">
@@ -904,14 +906,16 @@ export class AcpChat extends HTMLElement {
 
   async #loadAgents(): Promise<void> {
     try {
-      const { agents, transcribe, languages } = (await this.#call("GET", "agents")) as {
+      const { agents, transcribe, languages, models } = (await this.#call("GET", "agents")) as {
         agents: AgentInfo[];
         transcribe?: boolean;
         languages?: string[];
+        models?: ModelsState;
       };
-      // speech to text, when the server has an engine and the browser lets the page record
+      // speech to text, when the server has an engine and the browser lets the page record (its models
+      // offered for download when they aren't there yet)
       if (transcribe && typeof MediaRecorder !== "undefined" && navigator.mediaDevices)
-        this.#dictation.offer(languages ?? []);
+        this.#dictation.offer(languages ?? [], models);
       let saved: string | null = null;
       try {
         saved = localStorage.getItem(AGENT_KEY);

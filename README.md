@@ -171,7 +171,24 @@ A page the user moves around in can say more, as it goes:
   It's [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine of the Handy app, from its
   npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It's an optional
   dependency, about 70 MB of native libraries: an app that offers dictation installs it beside acp-chat
-  (`npm install transcribe-cpp`); without it, dictating says so. It runs in a
+  (`npm install transcribe-cpp`); without it, dictating says so.
+
+  The models are big (Cohere Transcribe Arabic is 1.56 GB), so an app needn't ship them: give `speech` their
+  `sources` and the panel's microphone offers the download when they aren't there (how big, then its
+  progress), fetched only when the user agrees, kept only whole and with the expected sha256:
+
+  ```ts
+  speech({
+    languageModels: { ar: cohere, en: cohere },
+    sources: {
+      [cohere]: {
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-arabic-07-2026-gguf/resolve/main/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf",
+        sha256: "4671080cd10ffc6166e1e1b36216f9b51e1455f170d55c59cff7b81332ad4621",
+        bytes: 1_558_162_848,
+      },
+    },
+  });
+  ``` It runs in a
   process of its own, started on the first dictation and kept with its models loaded, stopped after 10 idle
   minutes and on close; ffmpeg turns the browser's recording into the samples it reads. Models are GGUF files
   from [huggingface.co/handy-computer](https://huggingface.co/handy-computer). `languageModels` take languages

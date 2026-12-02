@@ -1,7 +1,12 @@
 // Dictation in the panel (element.ts): a microphone beside Send, when chatServer can write speech down
 // (`transcribe`). A press records (a ring follows the voice), a second press or Esc ends it, and what was said
 // is put in the message box where the cursor is, not sent: the user reads it first.
+//
+// When the speech models aren't on the computer yet and the server can fetch them (speech's `sources`), the
+// microphone sets dictation up instead: it says how big the download is, starts it when the user agrees,
+// and shows it going; then the microphone works.
 
+import type { ModelsState } from "../models.ts";
 import { MIC_ICON, STOP_ICON } from "./icons.ts";
 import { problem } from "./http.ts";
 import type { Say } from "./types.ts";
@@ -45,9 +50,10 @@ export class Dictation {
    * Shows the microphone (the server writes speech down) and listens to it; with `languages`, a choice of
    * them beside it, with Auto (the engine tells which).
    */
-  offer(languages: string[] = []): void {
+  offer(languages: string[] = [], models?: ModelsState): void {
     const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
     mic.hidden = false;
+    this.#models = models && (models.missing > 0 || models.downloading) ? models : null;
     if (languages.length > 0) {
       // Auto (detected), or a language to tell the engine: each named in the page's own language
       const choice = this.#host.root.querySelector<HTMLSelectElement>(".mic-language")!;
@@ -87,10 +93,12 @@ export class Dictation {
     }
     this.#drawMicrophone();
     mic.addEventListener("click", () => {
+      if (this.#models) return this.#setUp();
       if (mic.classList.contains("working")) return;
       if (this.#recording) this.#endRecording(false);
       else void this.#record();
     });
+    if (this.#models?.downloading) this.#setUp(); // started already (another window): show it going
     this.#host.root.addEventListener("keydown", (event) => {
       if ((event as KeyboardEvent).key === "Escape" && this.#recording) {
         event.preventDefault();
@@ -99,8 +107,101 @@ export class Dictation {
     });
   }
 
+  /** The models still to download, while they are: the microphone sets dictation up. */
+  #models: ModelsState | null = null;
+  #polling: ReturnType<typeof setInterval> | undefined;
+
+  /** The setup box: the download offered, under way, failed. */
+  #setUp(state: ModelsState | null = this.#models): void {
+    const box = this.#host.root.querySelector<HTMLElement>(".mic-setup")!;
+    const say = this.#host.say;
+    const size = (bytes: number) => {
+      const big = bytes >= 1e9;
+      try {
+        return new Intl.NumberFormat(this.#host.lang() || undefined, {
+          style: "unit",
+          unit: big ? "gigabyte" : "megabyte",
+          maximumFractionDigits: big ? 2 : 0,
+        }).format(bytes / (big ? 1e9 : 1e6));
+      } catch {
+        return `${Math.round(bytes / 1e6)} MB`;
+      }
+    };
+    const button = (label: string, className: string, act: () => void) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = className;
+      b.textContent = label;
+      b.addEventListener("click", act);
+      return b;
+    };
+    if (!state) return;
+    const text = document.createElement("p");
+    if (state.downloading) {
+      const { done, total } = state.downloading;
+      const percent = total ? Math.floor((done / total) * 100) : 0;
+      text.textContent = say("downloadingModels", { percent, done: size(done), total: size(total) });
+      const bar = document.createElement("progress");
+      bar.max = total || 1;
+      bar.value = done;
+      box.replaceChildren(text, bar);
+      this.#poll();
+    } else if (state.error) {
+      text.textContent = say("modelsFailed", { error: state.error });
+      box.replaceChildren(
+        text,
+        button(say("tryAgain"), "primary", () => void this.#download()),
+        button(say("notNow"), "quiet", () => (box.hidden = true)),
+      );
+    } else {
+      text.textContent = say("modelsNeeded", { size: size(state.missing) });
+      box.replaceChildren(
+        text,
+        button(say("downloadModels"), "primary", () => void this.#download()),
+        button(say("notNow"), "quiet", () => (box.hidden = true)),
+      );
+    }
+    box.hidden = false;
+  }
+
+  async #download(): Promise<void> {
+    try {
+      const response = await fetch(this.#host.url("transcribe/models"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      if (!response.ok) throw new Error(await problem(response));
+      this.#models = (await response.json()) as ModelsState;
+      this.#setUp();
+    } catch (error) {
+      this.#setUp({ missing: this.#models?.missing ?? 1, error: (error as Error).message });
+    }
+  }
+
+  /** While it downloads: how it goes, each second, until the models are here or it stops. */
+  #poll(): void {
+    if (this.#polling) return;
+    this.#polling = setInterval(() => {
+      void fetch(this.#host.url("transcribe/models"))
+        .then((response) => (response.ok ? (response.json() as Promise<ModelsState>) : null))
+        .then((state) => {
+          if (!state || state.downloading) return state && this.#setUp((this.#models = state));
+          clearInterval(this.#polling);
+          this.#polling = undefined;
+          if (state.missing > 0) return this.#setUp((this.#models = state)); // stopped: say why
+          this.#models = null;
+          this.#host.root.querySelector<HTMLElement>(".mic-setup")!.hidden = true;
+          this.#drawMicrophone();
+          this.#host.note(this.#host.say("dictationReady"));
+        })
+        .catch(() => {});
+    }, 1000);
+  }
+
   #drawMicrophone(state: "idle" | "recording" | "working" = "idle", seconds = 0): void {
     const mic = this.#host.root.querySelector<HTMLButtonElement>(".mic")!;
+    mic.classList.toggle("setup", this.#models !== null);
     mic.classList.toggle("recording", state === "recording");
     mic.classList.toggle("working", state === "working");
     mic.innerHTML = state === "recording" ? STOP_ICON : MIC_ICON;
@@ -110,7 +211,13 @@ export class Dictation {
       time.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
     }
     mic.title = this.#host.say(
-      state === "recording" ? "dictateStop" : state === "working" ? "transcribing" : "dictate",
+      this.#models
+        ? "dictateSetup"
+        : state === "recording"
+          ? "dictateStop"
+          : state === "working"
+            ? "transcribing"
+            : "dictate",
     );
     mic.setAttribute("aria-label", mic.title);
     mic.setAttribute("aria-pressed", String(state === "recording"));

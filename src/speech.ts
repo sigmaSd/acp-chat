@@ -23,6 +23,7 @@
 
 import { fork, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { modelDownloads, type ModelSource, type ModelsState } from "./models.ts";
 
 /**
  * The engine's process: the TypeScript source here, or beside the built package (dist/, vp pack). An app that
@@ -74,11 +75,19 @@ export type SpeechOptions = {
    * from real paths). Forked with this process's Node (in Electron, its own executable, run as Node).
    */
   worker?: string;
+  /**
+   * Where each model file (by its path, as given above) can be downloaded from, with its sha256: the panel
+   * then offers the download when a model isn't there, and nothing is fetched until the user asks.
+   */
+  sources?: Record<string, ModelSource>;
   log?: (line: string) => void;
 };
 
-/** The engine, and how to stop its process (chatServer's close does it). */
-export type Speech = Transcribe & { close(): void };
+/** The models' download, when `sources` are given: how it stands, and starting it. */
+export type SpeechModels = { state(): ModelsState; start(): void };
+
+/** The engine, how to stop its process (chatServer's close does it), and its models' download. */
+export type Speech = Transcribe & { close(): void; models?: SpeechModels };
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 
@@ -187,7 +196,8 @@ export function speech(options: SpeechOptions): Speech {
       idle.unref?.();
     }
   };
-  return Object.assign(transcribe, { close: stop });
+  const models = options.sources ? modelDownloads(options.sources, options.log) : undefined;
+  return Object.assign(transcribe, { close: stop }, models ? { models } : {});
 }
 
 /** The recording as 16 kHz mono float samples, through ffmpeg (stdin to stdout: nothing on disk). */

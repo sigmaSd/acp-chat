@@ -51,6 +51,14 @@ strong .rtl { font-synthesis: none; color: var(--_accent); }
   box-shadow: 0 0 0 calc(var(--level, 0) * 7px) color-mix(in srgb, var(--_error) 30%, transparent); }
 .mic .time { font-size: .75rem; font-variant-numeric: tabular-nums; }
 .mic.working { cursor: progress; animation: pulse 1.2s ease-in-out infinite; }
+.mic.setup { opacity: .6; }
+.mic.setup:hover { opacity: 1; }
+.mic-setup { margin: 0 0 .5rem; padding: .6rem .75rem; border: 1px solid var(--_line, rgba(127,127,127,.3)); border-radius: .6rem; font-size: .85rem; display: flex; flex-wrap: wrap; gap: .4rem .6rem; align-items: center; }
+.mic-setup p { margin: 0; flex-basis: 100%; }
+.mic-setup progress { flex: 1; accent-color: var(--_accent); }
+.mic-setup button { font: inherit; border-radius: .5rem; padding: .25rem .8rem; cursor: pointer; border: 1px solid transparent; }
+.mic-setup .primary { background: var(--_accent); color: var(--chat-on-accent, #fff); }
+.mic-setup .quiet { background: none; color: var(--_muted); }
 .copy { display: inline-flex; align-items: center; justify-content: center; color: var(--_muted); background: none;
   border: 0; padding: .25rem; border-radius: 6px; cursor: pointer; }
 .copy svg { width: 15px; height: 15px; }

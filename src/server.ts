@@ -7,6 +7,8 @@
 //   POST   <prefix>transcribe[?language=ar] audio (audio/*, 10 MB at most) → {text}: speech to text (with a
 //                                            `transcribe` engine), in that language or the one detected; the
 //                                            audio is never kept
+//   GET    <prefix>transcribe/models        how the speech models stand: {missing (bytes), downloading?, error?}
+//   POST   <prefix>transcribe/models        (JSON) start downloading the missing ones (speech's `sources`)
 //   GET    <prefix>element.js               the <acp-chat> element, for pages without a build step (and the
 //          <prefix>strings.ts, panel/*.ts   modules it imports: its words, its parts)
 //   POST   <prefix>sessions                 {agent, context?, settings?, about?} → {id, agent, settings}: a new
@@ -57,7 +59,7 @@ import {
   type Setup,
 } from "./agent.ts";
 import { AnswerRecord, ChatStore, replay, type About, type Store, type StoredChat } from "./store.ts";
-import type { Transcribe } from "./speech.ts";
+import type { SpeechModels, Transcribe } from "./speech.ts";
 
 export type ChatServerOptions = {
   /** The agents offered, in the order shown (src/agents.ts: claude(), codex(), opencode()). */
@@ -87,7 +89,7 @@ export type ChatServerOptions = {
    * microphone.
    * Stopped on close if it has a close().
    */
-  transcribe?: Transcribe & { close?: () => void };
+  transcribe?: Transcribe & { close?: () => void; models?: SpeechModels };
   /**
    * The languages the panel offers to pick for dictation (codes: "ar", "en"), beside "Auto" (detected). A
    * pick reaches the engine as its `language`; an engine may send those to a model of their own.
@@ -318,9 +320,22 @@ export function chatServer(options: ChatServerOptions): ChatServer {
           agents: list,
           transcribe: Boolean(options.transcribe),
           languages: options.transcribe ? (options.dictationLanguages ?? []) : [],
+          // its models, when they can be downloaded: what's missing, a download under way
+          ...(options.transcribe?.models ? { models: options.transcribe.models.state() } : {}),
         },
         { headers: { "cache-control": "no-store" } },
       );
+    }
+    if (path === "transcribe/models") {
+      const models = options.transcribe?.models;
+      if (!models) return failure(404, "no speech models to download here");
+      if (method === "POST") {
+        // JSON only: a form on another site can't start a 1.6 GB download
+        if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+          return failure(415, "send JSON");
+        models.start();
+      } else if (method !== "GET") return failure(405, "GET or POST");
+      return Response.json(models.state(), { headers: { "cache-control": "no-store" } });
     }
     if (path === "transcribe") {
       if (!options.transcribe) return failure(404, "no speech to text here");
