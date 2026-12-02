@@ -6,8 +6,11 @@
 //   in   { id, op: "transcribe", model, pcm, language? }   → { id, text, language }
 //        { id, op: "identify", model, pcm, allowed }        → { id, code, share } (share: how sure, within allowed)
 //   out  { id, error } when it fails
+//
+// transcribe-cpp is an optional dependency of acp-chat (about 70 MB of native libraries): an app that offers
+// dictation installs it. Without it, each request says so.
 
-import { TranscribeModel } from "transcribe-cpp";
+import type { TranscribeModel } from "transcribe-cpp";
 
 type Request =
   | { id: number; op: "transcribe"; model: string; pcm: Float32Array; language?: string }
@@ -17,10 +20,22 @@ const backend = (process.argv[2] ?? "auto") as "auto";
 const models = new Map<string, Promise<TranscribeModel>>();
 const send = (message: unknown) => process.send?.(message);
 
+/** The engine, loaded on the first request. */
+let engine: Promise<typeof import("transcribe-cpp")> | undefined;
+const loadEngine = () =>
+  (engine ??= import("transcribe-cpp").catch((error: NodeJS.ErrnoException) => {
+    engine = undefined;
+    throw error.code === "ERR_MODULE_NOT_FOUND" && /transcribe-cpp/.test(error.message)
+      ? new Error(
+          "dictation needs transcribe-cpp, which isn't installed with this app (npm install transcribe-cpp)",
+        )
+      : error;
+  }));
+
 function model(file: string): Promise<TranscribeModel> {
   let loading = models.get(file);
   if (!loading) {
-    loading = TranscribeModel.load(file, { backend });
+    loading = loadEngine().then(({ TranscribeModel }) => TranscribeModel.load(file, { backend }));
     models.set(file, loading);
     loading.catch(() => models.delete(file)); // tried again next time
   }

@@ -193,10 +193,6 @@ overrides:
 importers:
 
   .:
-    dependencies:
-      transcribe-cpp:
-        specifier: ^0.5.1
-        version: 0.5.1
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -204,6 +200,9 @@ importers:
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
+      transcribe-cpp:
+        specifier: ^0.5.1
+        version: 0.5.1
       typescript:
         specifier: ^7.0.2
         version: 7.0.2

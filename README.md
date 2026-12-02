@@ -169,7 +169,9 @@ A page the user moves around in can say more, as it goes:
   ```
 
   It's [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine of the Handy app, from its
-  npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It runs in a
+  npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It's an optional
+  dependency, about 70 MB of native libraries: an app that offers dictation installs it beside acp-chat
+  (`npm install transcribe-cpp`); without it, dictating says so. It runs in a
   process of its own, started on the first dictation and kept with its models loaded, stopped after 10 idle
   minutes and on close; ffmpeg turns the browser's recording into the samples it reads. Models are GGUF files
   from [huggingface.co/handy-computer](https://huggingface.co/handy-computer). `languageModels` take languages
@@ -310,7 +312,8 @@ web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, cod
 ## Using it from an app
 
 Install `@sigmasd/acp-chat` from npm (Node 24.11 or later), and the agents you want beside it: the adapters
-`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`, opencode on the PATH. The
+`@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`, opencode on the PATH. For
+dictation, `transcribe-cpp` too (an optional peer dependency: the package itself depends on nothing). The
 package is built JavaScript with its types (`vp pack`, dist/); `chatServer` serves the panel as one file,
 from inside its own code, so an app may bundle the package (above: in a packaged app).
 
