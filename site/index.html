@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>acp-chat · Claude, Codex or opencode in your web app</title>
+    <title>acp-chat · an AI chat for your web app, in one HTML tag</title>
     <meta
       name="description"
-      content="A chat panel and its server routes for any web app: Claude, Codex or opencode through the Agent Client Protocol, on your own subscriptions, limited to your app's tools."
+      content="An AI chat for your web app in one HTML tag: a web component, with Claude Code, Codex or opencode behind it through the Agent Client Protocol, limited to your app's tools."
     />
     <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
     <link rel="icon" href="assets/icon.png" type="image/png" />
@@ -25,10 +25,11 @@
       </nav>
 
       <header class="hero">
-        <h1>Claude, Codex or opencode,<br />inside your web app.</h1>
+        <h1>An AI chat for your web app,<br />in one HTML tag.</h1>
         <p class="lead">
-          acp-chat is a chat panel and the server routes behind it. Your users talk to the agent they already
-          have, on their own subscription, and the agent can use your app's tools and nothing else.
+          <code>&lt;acp-chat&gt;</code> is a web component: put it in any page and you have a chat. Behind it,
+          any agent that speaks the Agent Client Protocol: Claude Code, Codex, opencode, whichever you already
+          have, limited to your app's tools.
         </p>
         <div class="buttons">
           <a class="button" href="#start">Get started</a>
@@ -51,10 +52,18 @@
 
       <section class="features" aria-label="What acp-chat does">
         <div class="card">
-          <h3>The agents you already use</h3>
+          <h3>One tag, any page</h3>
           <p>
-            Claude Code, Codex and opencode, through the Agent Client Protocol. No API keys: each user's own
-            login. Model and effort menus, and opencode's free models marked.
+            <code>&lt;acp-chat&gt;</code> is a web component: plain HTML, React, Vue or Svelte. Answers stream
+            in, tool calls open to show what was asked and answered, in English or French.
+          </p>
+        </div>
+        <div class="card">
+          <h3>Any agent behind it</h3>
+          <p>
+            Claude Code, Codex and opencode are built in, and another agent that speaks the Agent Client
+            Protocol takes a few lines. No API keys: each user's own login. Model and effort menus, free
+            models marked.
           </p>
         </div>
         <div class="card">
@@ -62,13 +71,6 @@
           <p>
             Each agent's own shell, files, web and connectors are turned off, and every permission it asks for
             is refused unless it's one of your tools. A probe checks it against the real agents.
-          </p>
-        </div>
-        <div class="card">
-          <h3>A panel for any page</h3>
-          <p>
-            <code>&lt;acp-chat&gt;</code> is a web component: plain HTML, React, Vue or Svelte. Answers stream
-            in, tool calls open to show what was asked and answered, in English or French.
           </p>
         </div>
         <div class="card">
@@ -93,6 +95,14 @@
           </p>
         </div>
       </section>
+
+      <h2>Where it fits</h2>
+      <p>
+        Apps that run on the user's own computer: a local web app, a desktop app, a tool served on 127.0.0.1.
+        There the agents are the user's own, signed in with their own accounts. On a public website, every
+        visitor would be using the server's account, and the site would need its own sign-in in front:
+        <a href="https://github.com/sigmaSd/acp-chat#where-it-fits">what changes there</a>.
+      </p>
 
       <h2 id="start">Get started</h2>
       <p>

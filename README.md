@@ -1,22 +1,72 @@
 # acp-chat
 
-Chat with Claude, Codex or opencode from a Node app, through the
-[Agent Client Protocol](https://agentclientprotocol.com) (ACP), with the agent limited to the app's own
-tools. The app uses your subscriptions through the agents themselves; no model API keys.
+**An AI chat for your web app, in one HTML tag.** `<acp-chat>` is a web component: put it in any page (plain
+HTML, React, Vue, Svelte) and your users can ask questions there. Answers stream in, with the tools the AI
+used, and conversations are saved and listed.
+
+**Any agent behind it.** The chat doesn't call a model itself: it drives a coding agent through the
+[Agent Client Protocol](https://agentclientprotocol.com) (ACP), the standard editors such as Zed use to talk
+to them. So the same panel works with Claude Code, Codex or opencode, whichever you have, and with other
+agents that speak ACP. They run on your subscriptions (no API keys), and only with your app's tools: their
+shell, files and the rest are switched off.
+
+![A chat panel beside a page of Hacker News summaries. The question asks what people made of a story; the answer lists the two tool calls it made (the day, the thread), then answers in two sentences with a numbered citation.](https://raw.githubusercontent.com/sigmaSd/acp-chat/main/site/assets/digest.webp)
+
+*acp-chat in digest, an app that summarises Hacker News: Codex reads the day and the thread with the app's
+own tools, then answers with a citation.*
 
 ```sh
 npm install https://github.com/sigmaSd/acp-chat/releases/download/v0.1.0/sigmasd-acp-chat-0.1.0.tgz
 ```
 
 (the package attached to the latest [release](https://github.com/sigmaSd/acp-chat/releases); on npm, as
-`@sigmasd/acp-chat`, soon)
+`@sigmasd/acp-chat`, soon) · Website: https://sigmasd.github.io/acp-chat/ · releases and their notes:
+[docs/releases](docs/releases)
 
-Website: https://sigmasd.github.io/acp-chat/ · releases and their notes: [docs/releases](docs/releases).
+The page:
 
-![A chat panel beside a page of Hacker News summaries. The question asks what people made of a story; the answer lists the two tool calls it made (the day, the thread), then answers in two sentences with a numbered citation.](https://raw.githubusercontent.com/sigmaSd/acp-chat/main/site/assets/digest.webp)
+```html
+<acp-chat endpoint="/chat/" hint="Ask about this page."></acp-chat>
+<script type="module" src="/chat/element.js"></script>
+```
 
-*acp-chat in digest, an app that summarises Hacker News: Codex reads the day and the thread with the app's
-own tools, then answers with a citation.*
+Your server gives it its routes:
+
+```ts
+import { chatServer, claude, codex, opencode } from "@sigmasd/acp-chat";
+
+const chat = chatServer({
+  agents: [claude({ root }), codex({ root }), opencode({ root })],
+  cwd: emptyFolder, // where the agents work: an empty folder
+  setup: { instructions: "You help with …", toolServers: [myTools] },
+  store: "data/chats", // saved chats
+});
+
+// in your request handler, before your own routes (null: not a chat route)
+const response = await chat.handle(request);
+```
+
+## Where it fits
+
+It's made for apps that run on the user's own computer: a local web app, a desktop app (Electron), a tool
+served on 127.0.0.1. There, the agents are the user's own, with their own logins.
+
+On a public website, as it is, it would mostly not fit:
+
+- **Whose account answers.** The agents run on the server, with the server's logins: every visitor would be
+  using the site owner's Claude or ChatGPT subscription. Those are for their holder's own use; answering the
+  public takes API keys. opencode can use a provider's API key today; calling model APIs directly, without an
+  agent, could be a backend of its own later (the panel wouldn't change).
+- **Who's asking.** `chatServer` doesn't check: the site needs its own sign-in in front of it. Saved chats are
+  one list for everyone, unless the site gives each user their own `Store`.
+- **Load.** Each answer is an agent's turn on the server (one process per agent, conversations shared among
+  them, 50 open at most), and dictation runs its speech model there too.
+- **What still holds.** The panel works in any browser, and the agents keep to your tools. But anyone could
+  ask, so each tool should only show what that visitor may see.
+
+## Without the panel
+
+The agents can be driven from Node directly:
 
 ```ts
 import { Agent, claude } from "@sigmasd/acp-chat";
