@@ -10,6 +10,8 @@
 //   opencode  `opencode acp` (built in): every permission denied but the app's tools (read and shell offered
 //             but refused, which its free models need), no project config and none of the user's Claude Code
 //             files; instructions go before the first message.
+//   local     acp-chat's own agent (src/local-agent.ts), for the model servers on this computer (llamatop,
+//             llama-server, Ollama, LM Studio): it has no tools but the app's, and sends only its instructions.
 //
 // An app whose setup allows the web (`web: true`) gets each agent's own web tools back: Claude's WebSearch
 // and WebFetch, Codex's live search, opencode's websearch and webfetch.
@@ -24,10 +26,12 @@
 // `install`, where to get it.
 
 import { execFile } from "node:child_process";
-import { accessSync, constants, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentSpec, ModelFacts, Setup } from "./agent.ts";
+import { findModels } from "./local-models.ts";
 
 /** Codex features that are on by default and give the model something to do beyond the app's tools. */
 const CODEX_OFF = [
@@ -73,6 +77,15 @@ export type AgentOptions = {
   node?: string;
   /** The user's own `claude` or `codex`, if not found by `findProgram`. */
   program?: string;
+  /**
+   * local: a model server of the app's own (OpenAI's API, "http://127.0.0.1:8080" or ".../v1"), listed before
+   * the ones found on this computer.
+   */
+  url?: string;
+  /** local: `url`'s key (else llamatop's, when its settings have none). */
+  key?: string;
+  /** local: false to use `url` only, without looking for the servers running here. */
+  discover?: boolean;
 };
 
 /** Where to get each agent's program. */
@@ -80,7 +93,15 @@ export const INSTALL = {
   claude: "https://github.com/anthropics/claude-code",
   codex: "https://github.com/openai/codex",
   opencode: "https://opencode.ai",
+  local: "https://github.com/ggml-org/llama.cpp",
 };
+
+/** The local agent's script: the TypeScript source here, or beside the built package (dist/, vp pack). */
+const LOCAL_AGENT = fileURLToPath(
+  ["./local-agent.ts", "./local-agent.mjs"]
+    .map((name) => new URL(name, import.meta.url))
+    .find((url) => existsSync(url)) ?? new URL("./local-agent.ts", import.meta.url),
+);
 
 /**
  * The adapter's command for a bundled `adapter`, over the user's `program` (named to the adapter by `variable`):
@@ -274,8 +295,47 @@ type OpencodeModel = {
   capabilities?: { input?: string[] };
 };
 
+/**
+ * acp-chat's own agent, for the models running on this computer: llamatop's gateway, llama-server, Ollama, LM
+ * Studio, and the app's own `url`. It runs on `node` (in Electron, its own executable as Node) with the script
+ * inside this package, or `adapter`, a copy of dist/local-agent.mjs that an app bundling acp-chat ships. Nothing
+ * to install: it's offered when a server is running. `model`: a model's id, or "<server>/<id>".
+ */
+export function local(options: AgentOptions = {}): AgentSpec {
+  const node = options.node ?? process.execPath;
+  const found = { url: options.url, key: options.key, discover: options.discover };
+  return {
+    id: "local",
+    label: "Local",
+    install: INSTALL.local,
+    command: options.command ?? node,
+    args: [options.adapter ?? LOCAL_AGENT],
+    ready: async () => (await findModels(found)).length > 0,
+    models: async () =>
+      Object.fromEntries(
+        (await findModels(found)).map((model) => [
+          model.value,
+          model.images === undefined ? {} : { images: model.images },
+        ]),
+      ),
+    prepare: (setup: Setup) => ({
+      env: {
+        ...(options.url ? { ACP_CHAT_LOCAL_URL: options.url } : {}),
+        ...(options.key ? { ACP_CHAT_LOCAL_KEY: options.key } : {}),
+        ...(options.model ? { ACP_CHAT_LOCAL_MODEL: options.model } : {}),
+        ...(options.discover === false ? { ACP_CHAT_LOCAL_DISCOVER: "0" } : {}),
+        // Electron's executable is Node only when told so
+        ...(process.versions.electron && node === process.execPath ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+      },
+      // its system prompt: the app's instructions, nothing else
+      sessionMeta: { acpChat: { systemPrompt: setup.instructions } },
+      instructionsInPrompt: false,
+    }),
+  };
+}
+
 /** The agents this library knows, by id. */
-export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };
+export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode, local };
 
 /** Where a program is looked for. Defaults: this process's PATH, home folder and system. */
 export type Where = { path?: string; home?: string; platform?: NodeJS.Platform; appData?: string };

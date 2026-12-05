@@ -64,6 +64,11 @@ export type AgentSpec = {
   /** Where to get it (a web page), said when it isn't installed. */
   install?: string;
   /**
+   * Whether it can answer now, when that takes more than its program being installed (local: a model server
+   * running). Asked each time the panel lists the agents; false offers it as not running.
+   */
+  ready?: () => Promise<boolean>;
+  /**
    * Settings for every session, by option id, applied as it opens (Codex's read-only mode). One the
    * agent doesn't offer is skipped; one it offers but refuses fails the session.
    */

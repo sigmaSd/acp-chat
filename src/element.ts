@@ -923,12 +923,14 @@ export class AcpChat extends HTMLElement {
         // storage off
       }
       for (const agent of agents) {
+        // the local agent's name is words, in the page's language; the others' are names
+        if (agent.id === "local") agent.label = this.#say("localAgent");
         const option = this.#picker.appendChild(document.createElement("option"));
         option.value = agent.id;
         option.dataset.label = agent.label;
         option.textContent = agent.available
           ? agent.label
-          : this.#say("notInstalled", { agent: agent.label });
+          : this.#say(agent.notRunning ? "notRunning" : "notInstalled", { agent: agent.label });
         option.disabled = !agent.available;
       }
       // History, when the server saves chats
@@ -949,7 +951,8 @@ export class AcpChat extends HTMLElement {
           link.href = agent.install;
           link.target = "_blank";
           link.rel = "noopener noreferrer";
-          link.textContent = agent.id === "claude" ? "Claude Code" : agent.label;
+          link.textContent =
+            agent.id === "claude" ? "Claude Code" : agent.id === "local" ? "llama.cpp" : agent.label;
           return [link];
         });
         const list = document.createElement("span");

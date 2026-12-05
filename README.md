@@ -6,9 +6,10 @@ used, and conversations are saved and listed.
 
 **Any agent behind it.** The chat doesn't call a model itself: it drives a coding agent through the
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP), the standard editors such as Zed use to talk
-to them. So the same panel works with Claude Code, Codex or opencode, whichever you have, and with other
-agents that speak ACP. They run on your subscriptions (no API keys), and only with your app's tools: their
-shell, files and the rest are switched off.
+to them. So the same panel works with Claude Code, Codex or opencode, whichever you have, with a model running
+on the computer itself (llama.cpp, Ollama, LM Studio: acp-chat's own small agent), and with other agents that
+speak ACP. They run on your subscriptions or your own hardware (no API keys), and only with your app's tools:
+their shell, files and the rest are switched off.
 
 ![A chat panel beside a page of Hacker News summaries. The question asks what people made of a story; the answer lists the two tool calls it made (the day, the thread), then answers in two sentences with a numbered citation.](https://raw.githubusercontent.com/sigmaSd/acp-chat/main/site/assets/digest.webp)
 
@@ -31,10 +32,10 @@ The page:
 Your server gives it its routes:
 
 ```ts
-import { chatServer, claude, codex, opencode } from "@sigmasd/acp-chat";
+import { chatServer, claude, codex, local, opencode } from "@sigmasd/acp-chat";
 
 const chat = chatServer({
-  agents: [claude({ root }), codex({ root }), opencode({ root })],
+  agents: [claude({ root }), codex({ root }), opencode({ root }), local()],
   cwd: emptyFolder, // where the agents work: an empty folder
   setup: { instructions: "You help with …", toolServers: [myTools] },
   store: "data/chats", // saved chats
@@ -114,7 +115,8 @@ when the agent says which models cost nothing: opencode's catalogue (`opencode a
 medstation reads it), else a name ending in `-free` or `:free`. An agent's spec gives these facts with
 `models()`. Claude offers default, opus, sonnet, haiku… and an effort from low to max;
 Codex its GPT models and an effort from low to ultra; opencode every model of its providers, with an
-effort for the models that have levels (offered once such a model is picked). In code:
+effort for the models that have levels (offered once such a model is picked); local, the models of the servers
+running on the computer (below), marked when they read images. In code:
 `session.options` and `session.setOption(id, value)`. `chatServer` never lets the page change an agent's
 mode (where its permissions live): its `settings` option names the kinds a page may change.
 
@@ -244,7 +246,7 @@ conversation calls it with an `x-acp-chat` header naming its chat, so a tool kno
 
 **The web**: `setup.web: true` gives each agent its own web tools back (Claude's WebSearch and WebFetch,
 Codex's live search, opencode's websearch and webfetch), for an app whose answers need sources it doesn't
-have. Off by default: a web page can hold instructions for the model.
+have. Off by default: a web page can hold instructions for the model. The local agent has none.
 
 **What the page shows** (`chat.context`) goes to the agent with a message only when it changed since the last
 one, so a long context isn't sent again with every question.
@@ -259,12 +261,31 @@ For example, listen on 127.0.0.1 only, check the Host header, and require a toke
 | `claude` | `claude-agent-acp`, which bundles its own Claude Code (~185 MB) | `@agentclientprotocol/claude-agent-acp` |
 | `codex` | `codex-acp`, which bundles its own Codex (~175 MB) | `@agentclientprotocol/codex-acp` |
 | `opencode` | `opencode acp`, built in | nothing (opencode on PATH) |
+| `local` | acp-chat's own agent ([src/local-agent.ts](src/local-agent.ts)), on Node, over a model server on the computer | nothing (a server running: llamatop, llama-server, Ollama, LM Studio) |
 
 `findBin` looks for the adapter in the app's `node_modules/.bin` (pass `root`), then on PATH, then where
 installers put programs (`~/.local/bin`, `~/.opencode/bin`, npm's global folder, nvm's…: `programFolders`).
 An app started from the desktop's menu gets the session's PATH, which often lacks those. Each takes
-`{ model }` in the agent's own naming. A local model works through opencode, configured with a local
-provider (llama.cpp, Ollama, LM Studio).
+`{ model }` in the agent's own naming.
+
+### Local models
+
+`local()` is a small ACP agent that comes with acp-chat, for models served on the computer itself. A coding
+agent sends its own prompt with every question (opencode: its system prompt, its read, shell and skill tools,
+the folder and the date, and a second request to name the chat); this one sends the app's instructions, its
+tools and the conversation, nothing else. The instructions come first and stay the same from chat to chat, so
+llama.cpp reuses what it read for the last one. It sends no sampling settings (the server's or the model file's
+apply), streams the model's thinking, runs the tool calls (a broken one gets its error back as the result),
+and, when it knows the run's context, leaves the oldest turns out before it's full.
+
+Its models come from the servers it finds running here, each asked with a short timeout on 127.0.0.1:
+
+- **llamatop**'s gateway (its port and key from llamatop's own settings), with each run's context;
+- **Ollama** (11434), **LM Studio** (1234), **llama-server** (8080);
+- a server of the app's own: `local({ url: "http://127.0.0.1:5000", key })` (`discover: false`: that one only).
+
+The model is picked in the panel like the other agents' (`model`: one to start with, its id or
+`"<server>/<id>"`). With no server running, the panel offers it as such.
 
 An agent that isn't installed is listed as such, and starting it fails with where to get it (`install` on
 the spec: `INSTALL`). With none installed, the panel says so and links each one.
@@ -279,6 +300,7 @@ their own `claude` or `codex`, signed in to their subscription. Bundle the adapt
 claude({ adapter: join(appDir, "claude-agent-acp.mjs"), node: process.execPath });
 codex({ adapter: join(appDir, "codex-acp.mjs"), node: process.execPath });
 opencode(); // speaks ACP itself
+local({ adapter: join(appDir, "local-agent.mjs") }); // acp-chat's dist/local-agent.mjs, packed into one file
 ```
 
 The adapter then runs on `node` (in Electron, its own executable, run as Node: `ELECTRON_RUN_AS_NODE` is
@@ -311,6 +333,8 @@ Every one of these is a coding agent with its own shell, file and web tools, and
      models (`opencode/*-free`, Big Pickle) answer "Free usage limit reached" to a request that doesn't
      offer them (found in medstation). The probe passes with a free model: it tried read, shell, `cat`
      and `curl`, and opencode refused each one.
+   - **local**: acp-chat's own; it has no tools but the app's (the MCP servers it's given), and asks the
+     client before each call like the others.
 2. **The permission policy**: every permission request the agent sends is refused unless it's for one of
    the app's tools (`toolsOnly`, or your own `policy`). The client also offers no file system or
    terminal, so the agent can't ask the app to read or run anything.
@@ -318,13 +342,13 @@ Every one of these is a coding agent with its own shell, file and web tools, and
 New agent versions add tools, so check after updating an adapter or an agent:
 
 ```sh
-node tools/probe.ts --root path/to/your-app        # all three; or name some: claude codex
+node tools/probe.ts --root path/to/your-app        # all four; or name some: claude codex
 node tools/probe.ts --root path/to/your-app --model opencode/big-pickle opencode   # opencode, a free model
 ```
 
 It gives each agent one harmless tool, then asks it to list everything it can call, read a file, fetch a
 web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, codex-acp 2.12.1, opencode
-2.4.1): all three pass.
+2.4.1): all three pass; local (5 December 2026, Qwen4 35B-A3B through llamatop) passes.
 
 ## Using it from an app
 

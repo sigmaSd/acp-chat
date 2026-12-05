@@ -1,13 +1,15 @@
 {
   "name": "@sigmasd/acp-chat",
   "version": "0.4.0",
-  "description": "A chat with Claude, Codex or opencode for any web app: the <acp-chat> panel and its server routes, through the Agent Client Protocol, the agent limited to the app's own tools.",
+  "description": "A chat with Claude, Codex, opencode or a local model for any web app: the <acp-chat> panel and its server routes, through the Agent Client Protocol, the agent limited to the app's own tools.",
   "keywords": [
     "acp",
     "agent-client-protocol",
     "chat",
     "claude",
     "codex",
+    "llama.cpp",
+    "local-llm",
     "mcp",
     "opencode",
     "web-component"

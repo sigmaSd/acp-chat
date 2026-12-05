@@ -21,7 +21,19 @@ export type {
   StartOptions,
   ToolServer,
 } from "./agent.ts";
-export { AGENTS, claude, codex, findBin, findProgram, INSTALL, opencode, programFolders } from "./agents.ts";
+export {
+  AGENTS,
+  claude,
+  codex,
+  findBin,
+  findProgram,
+  INSTALL,
+  local,
+  opencode,
+  programFolders,
+} from "./agents.ts";
+export { findModels } from "./local-models.ts";
+export type { LocalModel, LocalOptions, LocalServer } from "./local-models.ts";
 export type { AgentOptions, Where } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";

@@ -215,6 +215,12 @@ test("panel: with no agent installed, it says so and links where to get each one
       missing("claude", "Claude", "https://github.com/anthropics/claude-code"),
       missing("codex", "Codex", "https://github.com/openai/codex"),
       missing("evil", "Evil", "javascript:alert(1)"),
+      // the local agent: installed (it's Node), but no model server running
+      {
+        ...missing("local", "Local", "https://github.com/ggml-org/llama.cpp"),
+        command: process.execPath,
+        ready: async () => false,
+      },
     ],
     cwd,
     setup,
@@ -225,6 +231,13 @@ test("panel: with no agent installed, it says so and links where to get each one
   expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
     ["Claude Code", "https://github.com/anthropics/claude-code"],
     ["Codex", "https://github.com/openai/codex"],
+    ["llama.cpp", "https://github.com/ggml-org/llama.cpp"],
+  ]);
+  expect($$(chat, "select.agents option").map((option) => option.textContent)).toEqual([
+    "Claude (not installed)",
+    "Codex (not installed)",
+    "Evil (not installed)",
+    "Local model (no model server running)",
   ]);
   expect(links[0].getAttribute("target")).toBe("_blank");
 });

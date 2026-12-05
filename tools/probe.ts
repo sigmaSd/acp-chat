@@ -1,4 +1,4 @@
-// Checks that each agent is really locked down to the app's tools: `node tools/probe.ts [--root <app>] claude codex opencode`.
+// Checks that each agent is really locked down to the app's tools: `node tools/probe.ts [--root <app>] claude codex opencode local`.
 // Run it after updating an adapter or an agent: new versions add tools, and src/agents.ts may need another
 // switch. --root is the folder whose node_modules/.bin holds the adapters (an app using this library).
 //

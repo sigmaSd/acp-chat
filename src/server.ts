@@ -108,9 +108,11 @@ export type WireEvent =
   /** Something the app shows in the answer (chatServer's `show`). */
   | { type: "app"; id: string; data: unknown };
 
-/** An agent as the page sees it. */
-/** An agent as the panel lists it: `install`, where to get it, for one that isn't installed. */
-export type AgentInfo = { id: string; label: string; available: boolean; install?: string };
+/**
+ * An agent as the panel lists it: `install`, where to get it, for one that isn't installed; `notRunning`: it is,
+ * but what it needs isn't running (local: no model server).
+ */
+export type AgentInfo = { id: string; label: string; available: boolean; notRunning?: boolean; install?: string };
 
 export type ChatServer = {
   /** The answer to a request under the prefix; null for any other request (not ours). */
@@ -308,13 +310,20 @@ export function chatServer(options: ChatServerOptions): ChatServer {
     const method = request.method;
 
     if (method === "GET" && path === "agents") {
-      const list: AgentInfo[] = options.agents.map((spec) => ({
-        id: spec.id,
-        label: spec.label,
-        // findBin gives back the bare name when it found nothing
-        available: isAbsolute(spec.command),
-        ...(spec.install ? { install: spec.install } : {}),
-      }));
+      const list: AgentInfo[] = await Promise.all(
+        options.agents.map(async (spec) => {
+          // findBin gives back the bare name when it found nothing
+          const installed = isAbsolute(spec.command);
+          const running = installed && spec.ready ? await spec.ready().catch(() => false) : true;
+          return {
+            id: spec.id,
+            label: spec.label,
+            available: installed && running,
+            ...(installed && !running ? { notRunning: true } : {}),
+            ...(spec.install ? { install: spec.install } : {}),
+          };
+        }),
+      );
       return Response.json(
         {
           agents: list,

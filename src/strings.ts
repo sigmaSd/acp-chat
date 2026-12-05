@@ -54,6 +54,8 @@ export const ENGLISH = {
   deleteSure: "Delete for good?",
   deleteAgain: "Press D again to delete this chat for good.",
   notInstalled: "{agent} (not installed)",
+  notRunning: "{agent} (no model server running)",
+  localAgent: "Local model",
   noAgent:
     "No agent is installed. Install one of these and sign in with your account, then start the app again:",
   unavailable: "The chat isn't available: {error}",
@@ -141,6 +143,8 @@ export const FRENCH: Strings = {
   deleteSure: "Supprimer pour de bon ?",
   deleteAgain: "Appuyez encore sur D pour supprimer cette conversation.",
   notInstalled: "{agent} (non installé)",
+  notRunning: "{agent} (aucun serveur de modèles lancé)",
+  localAgent: "Modèle local",
   noAgent:
     "Aucun agent n'est installé. Installez-en un et connectez-vous avec votre compte, puis relancez l'application :",
   unavailable: "La conversation n'est pas disponible : {error}",
@@ -228,6 +232,8 @@ export const ARABIC: Strings = {
   deleteSure: "حذف نهائيا؟",
   deleteAgain: "اضغط D مرة أخرى لحذف هذه المحادثة نهائيا.",
   notInstalled: "{agent} (غير مثبت)",
+  notRunning: "{agent} (لا يعمل أي خادم نماذج)",
+  localAgent: "نموذج محلي",
   noAgent: "لا وكيل مثبت. ثبّت أحد هذه البرامج وسجّل الدخول بحسابك، ثم أعد تشغيل التطبيق:",
   unavailable: "المحادثة غير متاحة: {error}",
   copyMine: "انسخ رسالتك",

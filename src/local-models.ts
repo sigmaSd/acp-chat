@@ -1,0 +1,256 @@
+// The model servers running on this computer, for the `local` agent (src/local-agent.ts) and the panel's model
+// list (src/agents.ts `local`). Every one speaks OpenAI's API (/v1/models, /v1/chat/completions):
+//
+//   llamatop       https://github.com/sigmaSd/llamatop: runs llama.cpp the way the user set each run up and
+//                  serves them all at one address, its gateway (127.0.0.1:9931 unless changed, with a key). Its
+//                  port and key are read from llamatop's own settings, as Inktyset reads them. Its /v1/models
+//                  says each run's context (`meta.n_ctx`) and whether it's loaded (`meta.ready`).
+//   Ollama         127.0.0.1:11434; /api/show says which models read images, /api/ps the context of those loaded.
+//   LM Studio      127.0.0.1:1234; /api/v0/models says which read images and the context each was loaded with.
+//   llama-server   127.0.0.1:8080; /props says its context and whether it reads images.
+//   the app's own  a `url` given to `local()`, before the others.
+//
+// Each is asked with a short timeout, on this computer only (but a `url` given): a server that isn't running
+// costs a refused connection, a few milliseconds. Asking about a model never loads it: llamatop's and
+// llama-server's /props only for a run already loaded (`details` asks when the chat is about to use it).
+
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/** A server found: its API (".../v1"), its key if it needs one. */
+export type LocalServer = {
+  /** Short and fixed: the first part of its models' values ("llamatop/Qwen4-35B-A3B"). */
+  name: string;
+  /** As the model list shows it. */
+  label: string;
+  url: string;
+  key?: string;
+  kind: "openai" | "ollama" | "lmstudio";
+};
+
+/** One of a server's models. */
+export type LocalModel = {
+  /** "<server>/<id>": the model setting's value. */
+  value: string;
+  /** As the server names it. */
+  id: string;
+  server: LocalServer;
+  /** Its context in tokens, when the server says. */
+  ctx?: number;
+  /** Whether it reads images, when known. */
+  images?: boolean;
+  /** Loaded now (llamatop's runs, LM Studio's), when the server says. */
+  ready?: boolean;
+};
+
+/**
+ * What `local()` is given: a server of the app's own and its key; `discover: false` for that server only (no
+ * looking for others); how long to wait for each server, in milliseconds.
+ */
+export type LocalOptions = { url?: string; key?: string; discover?: boolean; timeout?: number };
+
+/**
+ * llamatop's settings file: Electron's userData for an app named llamatop (LLAMATOP_USERDATA when set, as
+ * llamatop takes it), then state/settings.json.
+ */
+export function llamatopSettingsFile(env: NodeJS.ProcessEnv = process.env): string {
+  if (env.LLAMATOP_USERDATA) return join(env.LLAMATOP_USERDATA, "state", "settings.json");
+  const home = homedir();
+  const base =
+    process.platform === "win32"
+      ? (env.APPDATA ?? join(home, "AppData", "Roaming"))
+      : process.platform === "darwin"
+        ? join(home, "Library", "Application Support")
+        : (env.XDG_CONFIG_HOME ?? join(home, ".config"));
+  return join(base, "llamatop", "state", "settings.json");
+}
+
+/** llamatop's gateway, as its settings say (port 9931 and no key when they can't be read). */
+async function llamatop(): Promise<LocalServer> {
+  let port = 9931;
+  let key = "";
+  try {
+    const settings = JSON.parse(await readFile(llamatopSettingsFile(), "utf8")) as {
+      gatewayPort?: unknown;
+      gatewayKey?: unknown;
+    };
+    if (typeof settings.gatewayPort === "number" && settings.gatewayPort > 0) port = settings.gatewayPort;
+    if (typeof settings.gatewayKey === "string") key = settings.gatewayKey;
+  } catch {
+    // not installed, never started, or out of a sandbox's sight
+  }
+  return {
+    name: "llamatop",
+    label: "llamatop",
+    url: `http://127.0.0.1:${port}/v1`,
+    ...(key ? { key } : {}),
+    kind: "openai",
+  };
+}
+
+/** An address as ".../v1". */
+export function apiUrl(url: string): string {
+  return url.trim().replace(/\/+$/, "").replace(/\/v1$/, "") + "/v1";
+}
+
+/** The servers to ask, the app's own first; one address once. */
+export async function servers(options: LocalOptions = {}): Promise<LocalServer[]> {
+  const list: LocalServer[] = [];
+  if (options.url) {
+    const url = apiUrl(options.url);
+    list.push({
+      name: "server",
+      label: new URL(url).host,
+      url,
+      ...(options.key ? { key: options.key } : {}),
+      kind: "openai",
+    });
+  }
+  if (options.discover === false) return list;
+  const gateway = await llamatop();
+  // a key given without a url is llamatop's (one its settings don't have)
+  if (!gateway.key && options.key && !options.url) gateway.key = options.key;
+  list.push(
+    gateway,
+    { name: "ollama", label: "Ollama", url: "http://127.0.0.1:11434/v1", kind: "ollama" },
+    { name: "lmstudio", label: "LM Studio", url: "http://127.0.0.1:1234/v1", kind: "lmstudio" },
+    { name: "llama-server", label: "llama-server", url: "http://127.0.0.1:8080/v1", kind: "openai" },
+  );
+  const seen = new Set<string>();
+  return list.filter((server) => !seen.has(server.url) && seen.add(server.url));
+}
+
+/** Every model of every server running (of `among`: `servers(options)`), the app's own server's first. */
+export async function findModels(
+  options: LocalOptions = {},
+  among?: LocalServer[],
+): Promise<LocalModel[]> {
+  const timeout = options.timeout ?? 1500;
+  const found = await Promise.all(
+    (among ?? (await servers(options))).map((server) => modelsOf(server, timeout).catch(() => [])),
+  );
+  return found.flat();
+}
+
+function headers(server: LocalServer): Record<string, string> {
+  return server.key ? { authorization: `Bearer ${server.key}` } : {};
+}
+
+async function getJson(url: string, server: LocalServer, timeout: number, body?: unknown): Promise<unknown> {
+  const response = await fetch(url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { ...headers(server), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
+  return response.json();
+}
+
+type ListedModel = {
+  id?: unknown;
+  meta?: { n_ctx?: unknown; ready?: unknown };
+  status?: { value?: unknown };
+};
+
+async function modelsOf(server: LocalServer, timeout: number): Promise<LocalModel[]> {
+  const listed = ((await getJson(`${server.url}/models`, server, timeout)) as { data?: ListedModel[] }).data;
+  if (!Array.isArray(listed)) return [];
+  const base = server.url.replace(/\/v1$/, "");
+  const models = await Promise.all(
+    listed.map(async (entry): Promise<LocalModel | null> => {
+      if (typeof entry?.id !== "string") return null;
+      const model: LocalModel = { value: `${server.name}/${entry.id}`, id: entry.id, server };
+      if (typeof entry.meta?.n_ctx === "number" && entry.meta.n_ctx > 0) model.ctx = entry.meta.n_ctx;
+      if (typeof entry.meta?.ready === "boolean") model.ready = entry.meta.ready;
+      else if (typeof entry.status?.value === "string") model.ready = entry.status.value === "loaded";
+      if (server.kind === "ollama") {
+        const shown = (await getJson(`${base}/api/show`, server, timeout, { model: entry.id }).catch(
+          () => null,
+        )) as { capabilities?: unknown } | null;
+        if (Array.isArray(shown?.capabilities)) {
+          // an embedding model answers no chat
+          if (!shown.capabilities.includes("completion")) return null;
+          model.images = shown.capabilities.includes("vision");
+        }
+      } else if (server.kind === "openai" && model.ready !== false) {
+        // llama-server, or a run llamatop has loaded: asking doesn't start anything
+        Object.assign(model, await props(server, entry.id, timeout).catch(() => ({})));
+      }
+      return model;
+    }),
+  );
+  const kept = models.filter((model): model is LocalModel => model !== null);
+  if (server.kind === "ollama") await ollamaContexts(server, kept, timeout).catch(() => {});
+  if (server.kind === "lmstudio") return lmstudio(server, kept, timeout).catch(() => kept);
+  return kept;
+}
+
+/** llama-server's /props (through llamatop's gateway: the run's): its context, whether it reads images. */
+async function props(
+  server: LocalServer,
+  id: string,
+  timeout: number,
+): Promise<{ ctx?: number; images?: boolean }> {
+  const base = server.url.replace(/\/v1$/, "");
+  const found = (await getJson(`${base}/props?model=${encodeURIComponent(id)}`, server, timeout)) as {
+    default_generation_settings?: { n_ctx?: unknown };
+    modalities?: { vision?: unknown };
+  };
+  const ctx = found.default_generation_settings?.n_ctx;
+  const vision = found.modalities?.vision;
+  return {
+    ...(typeof ctx === "number" && ctx > 0 ? { ctx } : {}),
+    ...(typeof vision === "boolean" ? { images: vision } : {}),
+  };
+}
+
+/** Ollama's loaded models' contexts (/api/ps); the others' it decides when it loads them. */
+async function ollamaContexts(server: LocalServer, models: LocalModel[], timeout: number): Promise<void> {
+  const base = server.url.replace(/\/v1$/, "");
+  const loaded = ((await getJson(`${base}/api/ps`, server, timeout)) as {
+    models?: { name?: unknown; model?: unknown; context_length?: unknown }[];
+  }).models;
+  for (const running of loaded ?? []) {
+    const model = models.find((candidate) => candidate.id === running.name || candidate.id === running.model);
+    if (!model) continue;
+    model.ready = true;
+    if (typeof running.context_length === "number" && running.context_length > 0)
+      model.ctx = running.context_length;
+  }
+}
+
+/** LM Studio's own list: which models read images (type "vlm"), which are loaded and with what context. */
+async function lmstudio(server: LocalServer, models: LocalModel[], timeout: number): Promise<LocalModel[]> {
+  const base = server.url.replace(/\/v1$/, "");
+  const listed = ((await getJson(`${base}/api/v0/models`, server, timeout)) as {
+    data?: { id?: unknown; type?: unknown; state?: unknown; loaded_context_length?: unknown }[];
+  }).data;
+  const byId = new Map((listed ?? []).map((entry) => [entry.id, entry]));
+  return models.filter((model) => {
+    const entry = byId.get(model.id);
+    if (!entry) return true;
+    if (entry.type === "embeddings") return false;
+    if (typeof entry.type === "string") model.images = entry.type === "vlm";
+    if (typeof entry.state === "string") model.ready = entry.state === "loaded";
+    if (typeof entry.loaded_context_length === "number" && entry.loaded_context_length > 0)
+      model.ctx = entry.loaded_context_length;
+    return true;
+  });
+}
+
+/**
+ * What wasn't known of a model when it was listed (its context, whether it reads images), asked when a chat
+ * is about to use it: llamatop's gateway and llama-server start the run for it, which the chat's request
+ * would do anyway.
+ */
+export async function details(model: LocalModel, timeout = 120_000): Promise<void> {
+  if (model.server.kind !== "openai" || (model.ctx !== undefined && model.images !== undefined)) return;
+  const found: { ctx?: number; images?: boolean } = await props(model.server, model.id, timeout).catch(
+    () => ({}),
+  );
+  model.ctx ??= found.ctx;
+  // not said: taken as no, and not asked again
+  model.images ??= found.images ?? false;
+}
