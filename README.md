@@ -116,7 +116,8 @@ medstation reads it), else a name ending in `-free` or `:free`. An agent's spec 
 `models()`. Claude offers default, opus, sonnet, haiku… and an effort from low to max;
 Codex its GPT models and an effort from low to ultra; opencode every model of its providers, with an
 effort for the models that have levels (offered once such a model is picked); local, the models of the servers
-running on the computer (below), marked when they read images. In code:
+running on the computer (below), marked when they read images, with an effort when the model's template
+has one. In code:
 `session.options` and `session.setOption(id, value)`. `chatServer` never lets the page change an agent's
 mode (where its permissions live): its `settings` option names the kinds a page may change.
 
@@ -275,7 +276,8 @@ agent sends its own prompt with every question (opencode: its system prompt, its
 the folder and the date, and a second request to name the chat); this one sends the app's instructions, its
 tools and the conversation, nothing else. The instructions come first and stay the same from chat to chat, so
 llama.cpp reuses what it read for the last one. It sends no sampling settings (the server's or the model file's
-apply), streams the model's thinking, runs the tool calls (a broken one gets its error back as the result),
+apply), streams the model's thinking (with an effort to pick where the model's chat template has one: Default,
+Off, then its own levels, as Qwen4's low, high and extra high), runs the tool calls (a broken one gets its error back as the result),
 and, when it knows the run's context, leaves the oldest turns out before it's full.
 
 Its models come from the servers it finds running here, each asked with a short timeout on 127.0.0.1:

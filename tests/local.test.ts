@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, expect, test } from "vite-plus/test";
 import { Agent, type ChatEvent, type Setup, type StartOptions } from "../src/agent.ts";
 import { local, type AgentOptions } from "../src/agents.ts";
-import { findModels, servers, type LocalServer } from "../src/local-models.ts";
+import { findModels, servers, thinking, type LocalServer } from "../src/local-models.ts";
 import { chatServer } from "../src/server.ts";
 import { fakeOpenAI, type FakeServer, type Reply } from "./_fake-openai.ts";
 
@@ -339,6 +339,58 @@ test("local: images go to a model that reads them; another is told there was one
       await fake.close();
     }
   }
+});
+
+/** The lines of Qwen4's chat template that say how its thinking is set. */
+const QWEN4_TEMPLATE = `{%- set enable_thinking = enable_thinking | default(none) -%}
+{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}`;
+
+test("local: thinking: an effort setting where the template has one, sent as the template reads it", async () => {
+  const fake = await server(() => ({ deltas: [{ content: "ok" }] }), {
+    ...oneModel(),
+    "GET /props": () => ({
+      chat_template: QWEN4_TEMPLATE,
+      chat_template_caps: { reasoning_effort_levels: ["low", "high", "xhigh"] },
+    }),
+  });
+  const agent = await start(fake);
+  try {
+    const session = await agent.newSession();
+    const effort = session.options.find((option) => option.category === "thought_level");
+    expect(effort).toMatchObject({ id: "effort", current: "default" });
+    expect(effort!.values.map((value) => [value.value, value.name])).toEqual([
+      ["default", "Default"],
+      ["off", "Off"],
+      ["low", "Low"],
+      ["high", "High"],
+      ["xhigh", "Extra high"],
+    ]);
+    const sent = async (value: string) => {
+      await session.setOption("effort", value);
+      await collect(session.prompt("hi"));
+      return fake.requests.at(-1)!.chat_template_kwargs;
+    };
+    // the model's own: nothing sent
+    expect(await sent("default")).toBeUndefined();
+    expect(await sent("off")).toEqual({ enable_thinking: false, reasoning_effort: "off" });
+    expect(await sent("xhigh")).toEqual({ reasoning_effort: "xhigh" });
+    await expect(session.setOption("effort", "max")).rejects.toThrow();
+  } finally {
+    agent.close();
+    await fake.close();
+  }
+});
+
+test("thinking: read from the chat template, as each family spells it", () => {
+  // from the least to the most, whichever way the template lists them
+  expect(thinking({ chat_template: QWEN4_TEMPLATE })).toEqual({ levels: ["low", "high", "xhigh"], off: "off" });
+  // Qwen3: on or off only
+  expect(thinking({ chat_template: "{%- if enable_thinking is defined and enable_thinking is false %}" })).toEqual(
+    { levels: [], off: "off" },
+  );
+  // Inkling 2: thinks unless told "none"
+  expect(thinking({ chat_template: "{%- if reasoning_effort == 'none' %}" })).toEqual({ levels: [], off: "none" });
+  expect(thinking({ chat_template: "{{ messages }}" })).toBeNull();
 });
 
 test("local: no server running: no model offered, and asking says so", async () => {

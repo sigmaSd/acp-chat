@@ -19,8 +19,10 @@
 //     whole prompt is read again). A server that says it's too big anyway (llama-server names its n_ctx) is
 //     trimmed for and asked again, once.
 //
-// The model is a session setting ("model", values "<server>/<model>": src/local-models.ts finds them). Sessions
-// live in this process: resumed while it runs; after that, acp-chat gives the chat so far as text.
+// The model is a session setting ("model", values "<server>/<model>": src/local-models.ts finds them), and so
+// is its thinking ("effort", where the model's chat template has one: Default, Off, then its own levels, sent
+// as `chat_template_kwargs`). Sessions live in this process: resumed while it runs; after that, acp-chat gives
+// the chat so far as text.
 //
 // Started with: ACP_CHAT_LOCAL_URL (a server of the app's own), ACP_CHAT_LOCAL_KEY (its key),
 // ACP_CHAT_LOCAL_MODEL (the model to start with), ACP_CHAT_LOCAL_DISCOVER=0 (that server only).
@@ -60,6 +62,8 @@ type Session = {
   history: Message[];
   models: LocalModel[];
   model: LocalModel | null;
+  /** Its thinking: "default" (the model's own, nothing sent), "off", or one of the model's efforts. */
+  effort: string;
   /** Tokens per character of what was sent last, from the server's own count. */
   ratio: number;
   running: AbortController | null;
@@ -128,6 +132,7 @@ async function onRequest(method: string, params: Record<string, unknown>): Promi
         history: [],
         models: [],
         model: null,
+        effort: "default",
         ratio: 1 / 3,
         running: null,
         used: Date.now(),
@@ -150,9 +155,17 @@ async function onRequest(method: string, params: Record<string, unknown>): Promi
     case "session/set_config_option": {
       const session = known(params.sessionId);
       const model = session.models.find((candidate) => candidate.value === params.value);
-      if (params.configId !== "model" || !model)
-        throw new RpcError(-32602, `no setting ${String(params.configId)}=${String(params.value)}`);
-      session.model = model;
+      if (params.configId === "model" && model) {
+        session.model = model;
+        // another model, other efforts
+        if (!efforts(model).includes(session.effort)) session.effort = "default";
+      } else if (
+        params.configId === "effort" &&
+        session.model &&
+        efforts(session.model).includes(params.value as string)
+      ) {
+        session.effort = params.value as string;
+      } else throw new RpcError(-32602, `no setting ${String(params.configId)}=${String(params.value)}`);
       return { configOptions: configOptions(session) };
     }
     case "session/prompt":
@@ -197,10 +210,42 @@ async function discover(session: Session): Promise<void> {
     : undefined;
   session.model =
     current ?? wanted ?? session.models.find((model) => model.ready) ?? session.models[0] ?? null;
+  if (session.model && !efforts(session.model).includes(session.effort)) session.effort = "default";
+}
+
+/** The efforts a model takes: none when its thinking can't be set (or isn't known yet). */
+function efforts(model: LocalModel): string[] {
+  return model.thinking ? ["default", "off", ...model.thinking.levels] : ["default"];
+}
+
+const EFFORT_NAMES: Record<string, string> = {
+  default: "Default",
+  off: "Off",
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+/**
+ * What a request sends for the session's effort, for the model's chat template: nothing by default (the
+ * template's own); off as `enable_thinking: false` with the effort that means off; a level as
+ * `reasoning_effort`. The effort is part of the prompt (Qwen4 writes it in the system message), so changing it
+ * means reading the conversation again; keeping it, the start stays the same.
+ */
+function thinkingSent(session: Session, model: LocalModel): Record<string, unknown> {
+  const thinking = model.thinking;
+  if (!thinking || session.effort === "default") return {};
+  if (session.effort === "off")
+    return { chat_template_kwargs: { enable_thinking: false, reasoning_effort: thinking.off } };
+  return { chat_template_kwargs: { reasoning_effort: session.effort } };
 }
 
 function configOptions(session: Session): unknown[] {
   if (!session.model) return [];
+  const levels = efforts(session.model);
   return [
     {
       id: "model",
@@ -214,6 +259,18 @@ function configOptions(session: Session): unknown[] {
         description: model.server.label,
       })),
     },
+    ...(levels.length > 1
+      ? [
+          {
+            id: "effort",
+            name: "Effort",
+            category: "thought_level",
+            type: "select",
+            currentValue: session.effort,
+            options: levels.map((level) => ({ value: level, name: EFFORT_NAMES[level] ?? level })),
+          },
+        ]
+      : []),
   ];
 }
 
@@ -238,7 +295,12 @@ async function prompt(session: Session, blocks: Block[]): Promise<{ stopReason: 
     }
     const model = session.model;
     if (!model) throw new RpcError(-32000, NO_SERVER);
+    const before = JSON.stringify(configOptions(session));
     await details(model);
+    // its thinking's settings, known once its run is there
+    const after = configOptions(session);
+    if (JSON.stringify(after) !== before)
+      update(session, { sessionUpdate: "config_option_update", configOptions: after });
     const tools = await toolsOf(session);
     session.history.push(question);
     for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -362,6 +424,7 @@ async function complete(session: Session, model: LocalModel, tools: Tools, signa
           ...(tools.list.length ? { tools: tools.list } : {}),
           stream: true,
           stream_options: { include_usage: true },
+          ...thinkingSent(session, model),
         }),
         signal,
       });

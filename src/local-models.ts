@@ -7,7 +7,8 @@
 //                  says each run's context (`meta.n_ctx`) and whether it's loaded (`meta.ready`).
 //   Ollama         127.0.0.1:11434; /api/show says which models read images, /api/ps the context of those loaded.
 //   LM Studio      127.0.0.1:1234; /api/v0/models says which read images and the context each was loaded with.
-//   llama-server   127.0.0.1:8080; /props says its context and whether it reads images.
+//   llama-server   127.0.0.1:8080; /props says its context, whether it reads images, and its chat template (how
+//                  its thinking is set: `thinking`).
 //   the app's own  a `url` given to `local()`, before the others.
 //
 // Each is asked with a short timeout, on this computer only (but a `url` given): a server that isn't running
@@ -42,7 +43,15 @@ export type LocalModel = {
   images?: boolean;
   /** Loaded now (llamatop's runs, LM Studio's), when the server says. */
   ready?: boolean;
+  /**
+   * How its thinking is set, from its chat template (llama-server's, llamatop's runs): the efforts it takes and
+   * the one that turns it off; null when it has no such setting, undefined when not known yet.
+   */
+  thinking?: Thinking | null;
 };
+
+/** A model's thinking settings: its efforts ("low", "high"…), in order, and `off`, the effort that turns it off. */
+export type Thinking = { levels: string[]; off: string };
 
 /**
  * What `local()` is given: a server of the app's own and its key; `discover: false` for that server only (no
@@ -187,24 +196,64 @@ async function modelsOf(server: LocalServer, timeout: number): Promise<LocalMode
   return kept;
 }
 
-/** llama-server's /props (through llamatop's gateway: the run's): its context, whether it reads images. */
+/** What llama-server's /props says (the parts read here). */
+export type Props = {
+  default_generation_settings?: { n_ctx?: unknown };
+  modalities?: { vision?: unknown };
+  chat_template?: unknown;
+  chat_template_caps?: { reasoning_effort_levels?: unknown };
+};
+
+/**
+ * llama-server's /props (through llamatop's gateway: the run's): its context, whether it reads images, how its
+ * thinking is set.
+ */
 async function props(
   server: LocalServer,
   id: string,
   timeout: number,
-): Promise<{ ctx?: number; images?: boolean }> {
+): Promise<Pick<LocalModel, "ctx" | "images" | "thinking">> {
   const base = server.url.replace(/\/v1$/, "");
-  const found = (await getJson(`${base}/props?model=${encodeURIComponent(id)}`, server, timeout)) as {
-    default_generation_settings?: { n_ctx?: unknown };
-    modalities?: { vision?: unknown };
-  };
+  const found = (await getJson(`${base}/props?model=${encodeURIComponent(id)}`, server, timeout)) as Props;
   const ctx = found.default_generation_settings?.n_ctx;
   const vision = found.modalities?.vision;
   return {
     ...(typeof ctx === "number" && ctx > 0 ? { ctx } : {}),
     ...(typeof vision === "boolean" ? { images: vision } : {}),
+    ...(typeof found.chat_template === "string" ? { thinking: thinking(found) } : {}),
   };
 }
+
+/**
+ * How a model's thinking is set, from its chat template: through `reasoning_effort` (its levels as llama-server
+ * read them, else as the template lists them) or `enable_thinking`. Off is "off" when the template lists it among
+ * its efforts (Qwen4's: xhigh, high, low or off, anything else refused), else "none" (Inkling 2's: it thinks
+ * unless told "none"); `enable_thinking: false` goes with it, for the templates that read that instead (Qwen3).
+ * A template that reads neither has no setting.
+ */
+export function thinking(found: Props): Thinking | null {
+  const template = typeof found.chat_template === "string" ? found.chat_template : "";
+  const effort = /\breasoning_effort\b/.test(template);
+  if (!effort && !/\benable_thinking\b/.test(template)) return null;
+  // "reasoning_effort not in ('xhigh', 'high', 'low', 'off')"
+  const list = /\breasoning_effort\b[^\n]*?not in\s*\(([^)]*)\)/.exec(template)?.[1] ?? "";
+  const listed = [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]!);
+  const off = listed.includes("off") || !effort ? "off" : "none";
+  const read = found.chat_template_caps?.reasoning_effort_levels;
+  const levels = Array.isArray(read)
+    ? read.filter((level): level is string => typeof level === "string")
+    : listed;
+  const rank = (level: string) => (ORDER.indexOf(level) + ORDER.length + 1) % (ORDER.length + 1);
+  return {
+    levels: effort
+      ? levels.filter((level) => level !== "off" && level !== "none").sort((a, b) => rank(a) - rank(b))
+      : [],
+    off,
+  };
+}
+
+/** Efforts from the least to the most (others after them, as they come). */
+const ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** Ollama's loaded models' contexts (/api/ps); the others' it decides when it loads them. */
 async function ollamaContexts(server: LocalServer, models: LocalModel[], timeout: number): Promise<void> {
@@ -246,11 +295,18 @@ async function lmstudio(server: LocalServer, models: LocalModel[], timeout: numb
  * would do anyway.
  */
 export async function details(model: LocalModel, timeout = 120_000): Promise<void> {
-  if (model.server.kind !== "openai" || (model.ctx !== undefined && model.images !== undefined)) return;
-  const found: { ctx?: number; images?: boolean } = await props(model.server, model.id, timeout).catch(
-    () => ({}),
-  );
+  if (
+    model.server.kind !== "openai" ||
+    (model.ctx !== undefined && model.images !== undefined && model.thinking !== undefined)
+  )
+    return;
+  const found: Pick<LocalModel, "ctx" | "images" | "thinking"> = await props(
+    model.server,
+    model.id,
+    timeout,
+  ).catch(() => ({}));
   model.ctx ??= found.ctx;
-  // not said: taken as no, and not asked again
+  // not said: taken as no (or none), and not asked again
   model.images ??= found.images ?? false;
+  if (model.thinking === undefined) model.thinking = found.thinking ?? null;
 }
