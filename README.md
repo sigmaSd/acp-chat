@@ -370,5 +370,6 @@ a fake DOM, [tests/element.test.ts](tests/element.test.ts)).
 
 Each version's notes are written by hand in [docs/releases](docs/releases) (`v<version>.md`). To release:
 write the notes, bump `version` in package.json, commit, then `git tag v<version> && git push --tags`. The
-Release workflow checks and tests it, publishes it to npm (trusted publishing, no token stored), and makes
-the GitHub release with those notes; it refuses a tag without notes.
+Release workflow checks and tests it and makes the GitHub release with those notes, the package attached; it
+refuses a tag without notes. npm gets that package by hand for now (`npm publish` of the release's `.tgz`):
+the workflow's npm step waits for npm's trusted publishing to be set up.
