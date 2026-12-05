@@ -335,7 +335,12 @@ export function local(options: AgentOptions = {}): AgentSpec {
 }
 
 /** The agents this library knows, by id. */
-export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode, local };
+export const AGENTS: Record<string, (options?: AgentOptions) => AgentSpec> = {
+  claude,
+  codex,
+  opencode,
+  local,
+};
 
 /** Where a program is looked for. Defaults: this process's PATH, home folder and system. */
 export type Where = { path?: string; home?: string; platform?: NodeJS.Platform; appData?: string };

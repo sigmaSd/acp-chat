@@ -112,7 +112,13 @@ export type WireEvent =
  * An agent as the panel lists it: `install`, where to get it, for one that isn't installed; `notRunning`: it is,
  * but what it needs isn't running (local: no model server).
  */
-export type AgentInfo = { id: string; label: string; available: boolean; notRunning?: boolean; install?: string };
+export type AgentInfo = {
+  id: string;
+  label: string;
+  available: boolean;
+  notRunning?: boolean;
+  install?: string;
+};
 
 export type ChatServer = {
   /** The answer to a request under the prefix; null for any other request (not ours). */

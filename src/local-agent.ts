@@ -91,7 +91,8 @@ const sessions = new Map<string, Session>();
 const peer = new RpcPeer(process.stdin, process.stdout, {
   request: (method, params) => onRequest(method, params as Record<string, unknown>),
   notification: (method, params) => {
-    if (method === "session/cancel") sessions.get((params as { sessionId: string }).sessionId)?.running?.abort();
+    if (method === "session/cancel")
+      sessions.get((params as { sessionId: string }).sessionId)?.running?.abort();
   },
 });
 process.stdin.on("close", () => {
@@ -407,7 +408,12 @@ function functionName(server: string, tool: McpTool): string {
 type Reply = { message: Message | null; calls: ToolCall[]; finish: string };
 
 /** One request to the model, streamed to the client as it comes. */
-async function complete(session: Session, model: LocalModel, tools: Tools, signal: AbortSignal): Promise<Reply> {
+async function complete(
+  session: Session,
+  model: LocalModel,
+  tools: Tools,
+  signal: AbortSignal,
+): Promise<Reply> {
   for (let retried = false; ; retried = true) {
     const messages = fit(session, model, tools);
     let response: Response;
@@ -439,7 +445,8 @@ async function complete(session: Session, model: LocalModel, tools: Tools, signa
     if (failure.ctx && !retried) {
       // llama-server: too big for its context, which it names; trimmed for that, and asked once more
       log(`${model.value}: ${failure.message}; trimming to ${failure.ctx} tokens`);
-      if (failure.tokens) session.ratio = Math.max(session.ratio, tokensPerChar(failure.tokens, messages, tools));
+      if (failure.tokens)
+        session.ratio = Math.max(session.ratio, tokensPerChar(failure.tokens, messages, tools));
       model.ctx = failure.ctx;
       continue;
     }
@@ -578,7 +585,8 @@ async function runCall(
   let problem = "";
   try {
     const parsed: unknown = call.function.arguments.trim() ? JSON.parse(call.function.arguments) : {};
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) args = parsed as Record<string, unknown>;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+      args = parsed as Record<string, unknown>;
     else problem = "its arguments must be a JSON object";
   } catch (error) {
     problem = `its arguments aren't valid JSON (${(error as Error).message})`;
@@ -602,7 +610,8 @@ async function runCall(
     });
     return text;
   };
-  if (problem || !target) return done("failed", `Error: the call failed: ${problem}. Call it again, correctly.`);
+  if (problem || !target)
+    return done("failed", `Error: the call failed: ${problem}. Call it again, correctly.`);
 
   const asked = peer.request<{ outcome?: { outcome?: string; optionId?: string } }>(
     "session/request_permission",

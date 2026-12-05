@@ -131,10 +131,7 @@ export async function servers(options: LocalOptions = {}): Promise<LocalServer[]
 }
 
 /** Every model of every server running (of `among`: `servers(options)`), the app's own server's first. */
-export async function findModels(
-  options: LocalOptions = {},
-  among?: LocalServer[],
-): Promise<LocalModel[]> {
+export async function findModels(options: LocalOptions = {}, among?: LocalServer[]): Promise<LocalModel[]> {
   const timeout = options.timeout ?? 1500;
   const found = await Promise.all(
     (among ?? (await servers(options))).map((server) => modelsOf(server, timeout).catch(() => [])),
@@ -258,9 +255,11 @@ const ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 /** Ollama's loaded models' contexts (/api/ps); the others' it decides when it loads them. */
 async function ollamaContexts(server: LocalServer, models: LocalModel[], timeout: number): Promise<void> {
   const base = server.url.replace(/\/v1$/, "");
-  const loaded = ((await getJson(`${base}/api/ps`, server, timeout)) as {
-    models?: { name?: unknown; model?: unknown; context_length?: unknown }[];
-  }).models;
+  const loaded = (
+    (await getJson(`${base}/api/ps`, server, timeout)) as {
+      models?: { name?: unknown; model?: unknown; context_length?: unknown }[];
+    }
+  ).models;
   for (const running of loaded ?? []) {
     const model = models.find((candidate) => candidate.id === running.name || candidate.id === running.model);
     if (!model) continue;
@@ -273,9 +272,11 @@ async function ollamaContexts(server: LocalServer, models: LocalModel[], timeout
 /** LM Studio's own list: which models read images (type "vlm"), which are loaded and with what context. */
 async function lmstudio(server: LocalServer, models: LocalModel[], timeout: number): Promise<LocalModel[]> {
   const base = server.url.replace(/\/v1$/, "");
-  const listed = ((await getJson(`${base}/api/v0/models`, server, timeout)) as {
-    data?: { id?: unknown; type?: unknown; state?: unknown; loaded_context_length?: unknown }[];
-  }).data;
+  const listed = (
+    (await getJson(`${base}/api/v0/models`, server, timeout)) as {
+      data?: { id?: unknown; type?: unknown; state?: unknown; loaded_context_length?: unknown }[];
+    }
+  ).data;
   const byId = new Map((listed ?? []).map((entry) => [entry.id, entry]));
   return models.filter((model) => {
     const entry = byId.get(model.id);

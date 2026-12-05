@@ -63,7 +63,12 @@ test("local: an answer streams, thinking first; the prompt is the app's instruct
     expect(agent.name).toBe("acp-chat local 1");
     const session = await agent.newSession();
     expect(session.options).toMatchObject([
-      { id: "model", category: "model", current: "server/fake", values: [{ value: "server/fake", name: "fake" }] },
+      {
+        id: "model",
+        category: "model",
+        current: "server/fake",
+        values: [{ value: "server/fake", name: "fake" }],
+      },
     ]);
     const events = await collect(session.prompt("hi"));
     expect(events.map((event) => ("text" in event ? [event.type, event.text] : [event.type]))).toEqual([
@@ -153,7 +158,10 @@ test("local: tools: calls run (stdio and HTTP, the chat's header passed on) and 
   );
   const tools = await httpTools();
   const agent = await start(fake, {
-    setup: { ...setup, toolServers: [...setup.toolServers, { name: "web", url: tools.url, tools: ["whoami"] }] },
+    setup: {
+      ...setup,
+      toolServers: [...setup.toolServers, { name: "web", url: tools.url, tools: ["whoami"] }],
+    },
   });
   try {
     const session = await agent.newSession({ headers: { "x-acp-chat": "chat-7" } });
@@ -167,11 +175,21 @@ test("local: tools: calls run (stdio and HTTP, the chat's header passed on) and 
       input: { text: "hi" },
     });
     expect(calls).toContainEqual({ type: "tool", id: "c1", title: "", status: "completed", output: "hi" });
-    expect(calls).toContainEqual({ type: "tool", id: "c2", title: "", status: "completed", output: "chat-7" });
+    expect(calls).toContainEqual({
+      type: "tool",
+      id: "c2",
+      title: "",
+      status: "completed",
+      output: "chat-7",
+    });
     expect(events.at(-2)).toMatchObject({ type: "text", text: "done" });
     expect(events.at(-1)).toEqual({ type: "end", stopReason: "end_turn" });
     const sent = messages(fake.requests[1]!);
-    expect(sent[2]).toMatchObject({ role: "assistant", content: null, tool_calls: [{ id: "c1" }, { id: "c2" }] });
+    expect(sent[2]).toMatchObject({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: "c1" }, { id: "c2" }],
+    });
     expect(sent.slice(3)).toEqual([
       { role: "tool", tool_call_id: "c1", content: "hi" },
       { role: "tool", tool_call_id: "c2", content: "chat-7" },
@@ -222,7 +240,11 @@ test("local: a call the app's policy refuses isn't run, and the model is told", 
   const fake = await server((_, n) =>
     n === 1
       ? {
-          deltas: [{ tool_calls: [{ index: 0, id: "p1", function: { name: "kit_echo", arguments: '{"text":"x"}' } }] }],
+          deltas: [
+            {
+              tool_calls: [{ index: 0, id: "p1", function: { name: "kit_echo", arguments: '{"text":"x"}' } }],
+            },
+          ],
           finish: "tool_calls",
         }
       : { deltas: [{ content: "ok" }] },
@@ -295,7 +317,12 @@ test("local: a server that says the prompt is too big names its context; trimmed
     n === 3
       ? {
           status: 400,
-          error: { type: "exceed_context_size_error", message: "too big", n_ctx: 1200, n_prompt_tokens: 1500 },
+          error: {
+            type: "exceed_context_size_error",
+            message: "too big",
+            n_ctx: 1200,
+            n_prompt_tokens: 1500,
+          },
         }
       : { deltas: [{ content: "ok" }] },
   );
@@ -383,13 +410,19 @@ test("local: thinking: an effort setting where the template has one, sent as the
 
 test("thinking: read from the chat template, as each family spells it", () => {
   // from the least to the most, whichever way the template lists them
-  expect(thinking({ chat_template: QWEN4_TEMPLATE })).toEqual({ levels: ["low", "high", "xhigh"], off: "off" });
+  expect(thinking({ chat_template: QWEN4_TEMPLATE })).toEqual({
+    levels: ["low", "high", "xhigh"],
+    off: "off",
+  });
   // Qwen3: on or off only
-  expect(thinking({ chat_template: "{%- if enable_thinking is defined and enable_thinking is false %}" })).toEqual(
-    { levels: [], off: "off" },
-  );
+  expect(
+    thinking({ chat_template: "{%- if enable_thinking is defined and enable_thinking is false %}" }),
+  ).toEqual({ levels: [], off: "off" });
   // Inkling 2: thinks unless told "none"
-  expect(thinking({ chat_template: "{%- if reasoning_effort == 'none' %}" })).toEqual({ levels: [], off: "none" });
+  expect(thinking({ chat_template: "{%- if reasoning_effort == 'none' %}" })).toEqual({
+    levels: [],
+    off: "none",
+  });
   expect(thinking({ chat_template: "{{ messages }}" })).toBeNull();
 });
 
@@ -422,7 +455,8 @@ test("discovery: llamatop's runs, Ollama's and LM Studio's models, with their co
     routes: {
       "GET /v1/models": () => ({ data: [{ id: "llava:7b" }, { id: "nomic-embed" }] }),
       "POST /api/show": (body) => ({
-        capabilities: (body as { model: string }).model === "llava:7b" ? ["completion", "vision"] : ["embedding"],
+        capabilities:
+          (body as { model: string }).model === "llava:7b" ? ["completion", "vision"] : ["embedding"],
       }),
       "GET /api/ps": () => ({ models: [{ name: "llava:7b", context_length: 4096 }] }),
     },
@@ -507,7 +541,10 @@ test("the spec: run on Node, nothing to install; offered while a server runs, it
     expect(await spec.models!()).toEqual({ "server/fake": { images: false } });
 
     const chat = chatServer({
-      agents: [local({ url: fake.url, discover: false }), local({ url: "http://127.0.0.1:1", discover: false })],
+      agents: [
+        local({ url: fake.url, discover: false }),
+        local({ url: "http://127.0.0.1:1", discover: false }),
+      ],
       cwd,
       setup,
     });
