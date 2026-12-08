@@ -1,13 +1,13 @@
 # A v* tag (v0.1.0, matching package.json's version): checked and tested, a GitHub release made with the
 # notes written by hand for it (docs/releases/<tag>.md: no notes, no release) and the package attached, then
-# published to npm once that's switched on: the repository variable NPM_PUBLISH set to true (Settings →
-# Secrets and variables → Actions → Variables). Until then the npm step is skipped. For now the step is
-# commented out (below), and npm gets the release's package by hand.
+# published to npm while the repository variable NPM_PUBLISH is true (Settings → Secrets and variables →
+# Actions → Variables); set it to anything else to skip the npm step.
 #
 # npm trusts this workflow (trusted publishing: npmjs.com → @sigmasd/acp-chat → Settings → Trusted Publisher:
-# GitHub Actions, sigmaSd/acp-chat with that capital S, release.yml), so no npm token is stored and no 2FA is
-# asked; the package gets provenance pointing at this run. A version already on npm (the first one, published
-# by hand before trusted publishing could be set up) isn't published again.
+# GitHub Actions, sigmaSd/acp-chat with that capital S, release.yml, allowed to publish but not to move
+# dist-tags; set up 2026-12-08), so no npm token is stored and no 2FA is asked; the package gets provenance
+# pointing at this run. A version already on npm (0.3.0 to 0.5.0, published by hand before trusted publishing
+# was set up) isn't published again.
 #
 # To release: write docs/releases/v<version>.md, bump "version" in package.json, commit, then
 # `git tag v<version> && git push --tags`.
@@ -53,17 +53,13 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/*.tgz \
             --title "acp-chat ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
-      # Off for now: npm's Trusted Publisher isn't set up for this workflow, so every publish failed (ENEEDAUTH).
-      # Until it is, publish by hand the package the GitHub release has:
-      #   gh release download v<version> -R sigmaSd/acp-chat -D ~/dev/tmp/acp-release
-      #   npm publish ~/dev/tmp/acp-release/sigmasd-acp-chat-<version>.tgz --access public
-      # - name: Publish to npm (trusted publishing needs npm 11.5.1 or later; Node 24 ships 11.19)
-      #   if: vars.NPM_PUBLISH == 'true'
-      #   run: |
-      #     name=$(node -p 'require("./package.json").name')
-      #     version=$(node -p 'require("./package.json").version')
-      #     if npm view "$name@$version" version >/dev/null 2>&1; then
-      #       echo "$name@$version is on npm already"
-      #     else
-      #       npm publish "$RUNNER_TEMP"/*.tgz --access public
-      #     fi
+      - name: Publish to npm (trusted publishing needs npm 11.5.1 or later; Node 24 ships 11.19)
+        if: vars.NPM_PUBLISH == 'true'
+        run: |
+          name=$(node -p 'require("./package.json").name')
+          version=$(node -p 'require("./package.json").version')
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is on npm already"
+          else
+            npm publish "$RUNNER_TEMP"/*.tgz --access public
+          fi
