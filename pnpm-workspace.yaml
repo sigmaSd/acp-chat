@@ -27,6 +27,14 @@ minimumReleaseAgeExclude:
   - "@vitest/*"
   - tsrs
   - "@tsrs/*"
+  # transcribe-cpp 0.6.0 (2026-12-07) before its 3 days, for Cohere Transcribe 2 (its API only adds to 0.5's,
+  # checked 2026-12-08): this version only, with its prebuilt packages; remove after 2026-12-10
+  - transcribe-cpp@0.6.0
+  - "@transcribe-cpp/darwin-x64-cpu@0.6.0"
+  - "@transcribe-cpp/darwin-arm64-metal@0.6.0"
+  - "@transcribe-cpp/linux-x64-cpu-vulkan@0.6.0"
+  - "@transcribe-cpp/win32-x64-cpu-vulkan@0.6.0"
+  - "@transcribe-cpp/linux-arm64-cpu-vulkan@0.6.0"
 
 # Deprecated, and nothing newer to move to yet (1 December 2026): yuku-core and yuku-parser come with the Vite
 # bundled in vite-plus 1.8.0, the latest Vite+. Drop these when a Vite+ release uses "yuku" instead.

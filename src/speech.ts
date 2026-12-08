@@ -4,7 +4,7 @@
 // package, which brings the native library prebuilt: nothing to compile, no server program to install.
 //
 //   const models = `${homedir()}/.local/share/acp-chat/models`;
-//   const cohere = `${models}/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf`;
+//   const cohere = `${models}/cohere-transcribe-2.0-Q4_K_M.gguf`;
 //   const transcribe = speech({
 //     languageModels: { ar: cohere, en: cohere },
 //     identify: `${models}/lang-id-voxlingua107-ecapa-Q8_0.gguf`,

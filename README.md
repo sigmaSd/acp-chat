@@ -163,7 +163,7 @@ A page the user moves around in can say more, as it goes:
 
   ```ts
   import { speech } from "@sigmasd/acp-chat";
-  const cohere = "…/models/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf";
+  const cohere = "…/models/cohere-transcribe-2.0-Q4_K_M.gguf";
   chatServer({
     …,
     transcribe: speech({ languageModels: { ar: cohere, en: cohere }, identify: "…/models/lang-id-voxlingua107-ecapa-Q8_0.gguf" }),
@@ -174,9 +174,9 @@ A page the user moves around in can say more, as it goes:
   It's [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp), the engine of the Handy app, from its
   npm package (the native library comes prebuilt, with Vulkan for GPUs: nothing to compile). It's an optional
   dependency, about 70 MB of native libraries: an app that offers dictation installs it beside acp-chat
-  (`npm install transcribe-cpp`); without it, dictating says so.
+  (`npm install transcribe-cpp`; 0.5 or 0.6, and Cohere Transcribe 2 needs 0.6); without it, dictating says so.
 
-  The models are big (Cohere Transcribe Arabic is 1.56 GB), so an app needn't ship them: give `speech` their
+  The models are big (Cohere Transcribe 2 is 1.40 GB), so an app needn't ship them: give `speech` their
   `sources` and the panel's microphone offers the download when they aren't there (how big, then its
   progress), fetched only when the user agrees, kept only whole and with the expected sha256:
 
@@ -185,9 +185,9 @@ A page the user moves around in can say more, as it goes:
     languageModels: { ar: cohere, en: cohere },
     sources: {
       [cohere]: {
-        url: "https://huggingface.co/handy-computer/cohere-transcribe-arabic-07-2026-gguf/resolve/main/cohere-transcribe-arabic-07-2026-Q4_K_M.gguf",
-        sha256: "4671080cd10ffc6166e1e1b36216f9b51e1455f170d55c59cff7b81332ad4621",
-        bytes: 1_558_162_848,
+        url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/main/cohere-transcribe-2.0-Q4_K_M.gguf",
+        sha256: "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
+        bytes: 1_404_711_296,
       },
     },
   });
@@ -195,9 +195,9 @@ A page the user moves around in can say more, as it goes:
   process of its own, started on the first dictation and kept with its models loaded, stopped after 10 idle
   minutes and on close; ffmpeg turns the browser's recording into the samples it reads. Models are GGUF files
   from [huggingface.co/handy-computer](https://huggingface.co/handy-computer). `languageModels` take languages
-  they're told (Cohere Transcribe Arabic: Arabic and English, about a second for a sentence on an iGPU); with
-  `dictationLanguages`, the panel offers them next to the microphone, with Auto, where the `identify` model
-  (VoxLingua107, 27 MB) tells which it is. A `model` that detects any language itself (Whisper) can take what
+  they're told (Cohere Transcribe 2: Arabic, English and 12 more, about half a second for a sentence and 2 s
+  for half a minute on an iGPU); with `dictationLanguages`, the panel offers them next to the microphone, with
+  Auto, where the `identify` model (VoxLingua107, 27 MB) tells which it is. A `model` that detects any language itself (Whisper) can take what
   they don't cover. Keeping models in `~/.local/share/acp-chat/models/` lets apps share them. The route
   (`POST <prefix>transcribe[?language=ar]`) takes audio only, 10 MB at most, and keeps none of it. The
   microphone needs a secure page: https, or 127.0.0.1 on the same computer.
