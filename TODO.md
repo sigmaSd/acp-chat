@@ -10,4 +10,5 @@
 - [ ] Local model on another computer: src/local-models.ts finds servers on 127.0.0.1 only and reads
       llamatop's key from its settings file on this machine. Let the user type an address and key (a llamatop
       gateway reached over Tailscale, see llamatop's remote setting in ~/dev/todo/todo.md), kept with the
-      app's settings, listed with the servers found.
+      app's settings, listed with the servers found. Plan (UI, where the setting lives, tests):
+      [docs/plans/remote-models.md](docs/plans/remote-models.md)
