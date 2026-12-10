@@ -201,6 +201,51 @@ test("panel: the History lists the chats, only those about the same thing with h
   ]);
 });
 
+/** The page's messages lost on the way: `when` the request reached the server ("after") or not ("before"). */
+function loseMessages(when: "before" | "after"): void {
+  const reach = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : input.toString();
+    const message = init?.method === "POST" && url.endsWith("/messages");
+    if (!message) return reach(input, init);
+    if (when === "after") await reach(input, init); // the server has it, and answers on its own
+    throw new TypeError("Failed to fetch"); // what Chromium says when the computer slept, say
+  }) as typeof fetch;
+}
+
+test("panel: the connection lost while answering: the answer is shown once it's saved", async () => {
+  const chat = await panel();
+  await until(() => !$(chat, ".history")!.hidden); // chats are saved here
+  loseMessages("after");
+  await chat.send("hello");
+  expect($(chat, ".error")).toBeNull();
+  await until(() => $(chat, ".agent .text")?.textContent === "Hello");
+  expect($$(chat, ".agent")).toHaveLength(1);
+  expect($(chat, ".send")!.classList.contains("stop")).toBe(false);
+});
+
+test("panel: a message lost on its way: the error, and it can be sent again", async () => {
+  const chat = await panel();
+  await until(() => !$(chat, ".history")!.hidden);
+  loseMessages("before");
+  await chat.send("hello");
+  expect($(chat, ".error")!.textContent).toBe("Failed to fetch");
+  expect($(chat, ".send")!.classList.contains("stop")).toBe(false);
+});
+
+test("panel: the connection lost while a long answer is written: still answering, and Stop stops it", async () => {
+  const chat = await panel();
+  await until(() => !$(chat, ".history")!.hidden);
+  loseMessages("after");
+  await chat.send("wait");
+  expect($(chat, ".error")).toBeNull();
+  expect($(chat, ".agent .thinking")!.textContent).toBe("Still answering");
+  expect($(chat, ".send")!.classList.contains("stop")).toBe(true); // Stop, not Send
+  chat.stop();
+  await until(() => $$(chat, ".note").some((note) => note.textContent === "Stopped."));
+  expect($(chat, ".send")!.classList.contains("stop")).toBe(false);
+});
+
 test("panel: with no agent installed, it says so and links where to get each one", async () => {
   server.close();
   const missing = (id: string, label: string, install: string): AgentSpec => ({

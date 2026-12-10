@@ -435,6 +435,8 @@ export class AcpChat extends HTMLElement {
     const answering = new AbortController();
     this.#answering = answering;
     this.#busy(true);
+    const generation = this.#generation;
+    const sent = Date.now();
 
     try {
       const session = this.#session ?? (await (this.#opening ??= this.#open()));
@@ -511,7 +513,16 @@ export class AcpChat extends HTMLElement {
         }
       }
     } catch (error) {
-      if (answering.signal.aborted) this.#note(this.#say("stopped"), bubble);
+      // the connection lost ("Failed to fetch"), not an error the server sent: the answer may go on without
+      // this page, and is shown once it's saved
+      const goesOn =
+        !answering.signal.aborted &&
+        error instanceof TypeError &&
+        chat !== null &&
+        (await this.#goesOn(chat, text, sent, generation, bubble, answering.signal));
+      if (goesOn) {
+        // awaited (#awaitAnswer)
+      } else if (answering.signal.aborted) this.#note(this.#say("stopped"), bubble);
       else {
         const line = bubble.appendChild(document.createElement("p"));
         line.className = "error";
@@ -805,8 +816,48 @@ export class AcpChat extends HTMLElement {
   }
 
   /**
+   * The connection lost while an answer was coming (the computer slept, its network changed: Chromium drops
+   * every request then, even to this computer): where chats are saved, the server goes on answering and
+   * saves the answer. If it got this message, the answer is awaited as when the chat is opened again
+   * (`#awaitAnswer`), in place of the part shown so far; true then. False when the message never got there
+   * (or chats aren't saved): the error is shown, and the message can be sent again.
+   */
+  async #goesOn(
+    id: string,
+    text: string,
+    sent: number,
+    generation: number,
+    bubble: HTMLElement,
+    stopped: AbortSignal,
+  ): Promise<boolean> {
+    if (!this.#saving) return false;
+    const gone = () => stopped.aborted || generation !== this.#generation || id !== this.#session;
+    // the connection may take a moment to come back
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (gone()) return false;
+      let state: { chat: StoredChat; answering: boolean };
+      try {
+        state = (await this.#call("GET", `chats/${id}`)) as typeof state;
+      } catch {
+        continue;
+      }
+      if (gone()) return false;
+      // this message, the last one asked (sent now: the same question asked before doesn't count; a minute
+      // allowed for a server whose clock is behind)
+      const asked = state.chat.messages.findLastIndex((message) => message.role === "user");
+      const mine = state.chat.messages[asked];
+      if (!mine || mine.text !== text || mine.at < sent - 60_000) return false;
+      bubble.remove();
+      void this.#awaitAnswer(id, asked + 1, generation);
+      return true;
+    }
+    return false;
+  }
+
+  /**
    * An answer that went on without this page (it was reloaded, or opened the chat from the History while
-   * the agent was still writing): shown as being written, Stop working and Send waiting, and put in place
+   * the agent was still writing, or the connection was lost while it came): shown as being written, Stop working and Send waiting, and put in place
    * once it's saved. The server has no way to join an answer half-way, so it asks every couple of seconds.
    */
   async #awaitAnswer(id: string, shown: number, generation: number): Promise<void> {
