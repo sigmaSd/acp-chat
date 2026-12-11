@@ -156,6 +156,9 @@ A page the user moves around in can say more, as it goes:
 - The panel: a header (its title, `heading="…"`, else "Chat"; History, New chat, and Maximise when offered),
   the conversation, and a composer card: the message, then one pill with the agent, model and effort
   ("Codex · 6.2 Sol · High", opening their menus), the microphone and a round Send.
+- In the message box, ↑ / ↓ go back through the messages sent from it (in an empty box), as a terminal does;
+  images pasted (Ctrl+V: a screenshot, say) show above the message until it goes with them, each with ✕ (8 at
+  most). Neither is saved: they last as long as the page.
 - Its words follow the page's language (`<html lang>`): English, French or Arabic (src/strings.ts); a
   right-to-left page turns the panel around.
 - `<acp-chat maximizable>`: a button to make the chat bigger. It sets `maximized` (an attribute and a property)
@@ -212,7 +215,8 @@ A page the user moves around in can say more, as it goes:
   ("" hides it, null leaves it as it is).
 - `chat.send(text, { label, images })`: asks from the page (a ready-made question shown as its `label`), with
   images for the agent to read (Blobs: PNG, JPEG, GIF, WebP; 8 at most). A typed message fires a cancelable
-  `send` event first (`detail` `{text}`), for a page that sends it its own way (with pages it cropped, say).
+  `send` event first (`detail` `{text, images}`, the images pasted), for a page that sends it its own way (with
+  pages it cropped, say).
 - An `answering` event (`detail`: true, then false) follows each answer: to show the app is busy, to notify.
 - `<acp-chat history="about">`: History lists only the chats about what this one is about (a patient).
 

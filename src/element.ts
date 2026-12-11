@@ -19,8 +19,12 @@
 //   chat.strings = { send: "…" }                     the panel's words (English or French, from `lang`)
 //   <acp-chat history="about">                       History lists the chats about the current subject
 //
-// Events: "answering" (`detail`: true while an answer is written), "send" (typed, about to go: cancelable,
-// for a page that sends it its own way), "about", "tool", "maximize".
+// Events: "answering" (`detail`: true while an answer is written), "send" (typed, about to go, `detail`:
+// {text, images} the images pasted: cancelable, for a page that sends it its own way), "about", "tool",
+// "maximize".
+//
+// In the message box, ↑ / ↓ go back through the messages sent from it, and images pasted (Ctrl+V) go with the
+// next message (panel/composer.ts): neither is saved.
 //
 // A link goes to http or https (a new tab), or to `#…` in the page itself. Each tool call of an answer
 // being written fires a "tool" event (`detail`: ToolEvent, what's known of it so far), so the page can
@@ -60,6 +64,7 @@ import {
   SEND_ICON,
   STOP_ICON,
 } from "./panel/icons.ts";
+import { Pasted, Recall } from "./panel/composer.ts";
 import { openModels } from "./panel/models.ts";
 import { STYLE } from "./panel/style.ts";
 import type {
@@ -166,6 +171,8 @@ export class AcpChat extends HTMLElement {
   #styles: HTMLStyleElement;
   #history: History;
   #dictation: Dictation;
+  #recall: Recall;
+  #pasted: Pasted;
   #agentsLoaded: Promise<void> = Promise.resolve();
   /** The words shown: the page's language's, with the page's own changes. */
   #words: Strings = ENGLISH;
@@ -196,6 +203,7 @@ export class AcpChat extends HTMLElement {
   </div>
   <div class="mic-setup" role="status" hidden></div>
   <div class="card">
+    <div class="pasted" hidden></div>
     <textarea rows="1" dir="auto"></textarea>
     <div class="row">
       <button type="button" class="pill" aria-haspopup="true" aria-expanded="false"><span class="pill-text"></span></button>
@@ -215,6 +223,8 @@ export class AcpChat extends HTMLElement {
     this.#settings = root.querySelector(".settings")!;
     this.#models = root.querySelector(".models")!;
     this.#choices = root.querySelector(".choices")!;
+    this.#recall = new Recall(this.#input);
+    this.#pasted = new Pasted(this.#input, root.querySelector(".pasted")!, this.#say);
     root.querySelector(".pill")!.addEventListener("click", () => this.#toggleChoices());
     this.#choices.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.#models.hidden) {
@@ -1038,17 +1048,21 @@ export class AcpChat extends HTMLElement {
   }
 
   /**
-   * What was typed, sent: the page gets a "send" event first (`detail`: {text}), and may take the message
-   * over (preventDefault: to send it with images of its own, say). The box is emptied either way.
+   * What was typed, sent with the images pasted: the page gets a "send" event first (`detail`: {text, images}),
+   * and may take the message over (preventDefault: to send it with images of its own, say). The box is emptied
+   * either way. Images without a word: a question about them.
    */
   #typed(): void {
-    const text = this.#input.value.trim();
-    const event = new CustomEvent("send", { detail: { text }, cancelable: true });
+    let text = this.#input.value.trim();
+    const images = this.#pasted.take();
+    this.#recall.sent(text);
+    const event = new CustomEvent("send", { detail: { text, images }, cancelable: true });
     if (!this.dispatchEvent(event)) {
       this.#input.value = "";
       return;
     }
-    void this.send(text);
+    if (!text && images.length > 0) text = this.#say(images.length > 1 ? "imagesQuestion" : "imageQuestion");
+    void this.send(text, images.length > 0 ? { images } : {});
   }
 
   /** A message of the user's: its label if it has one (the text then in its tooltip), the images sent. */

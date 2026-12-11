@@ -119,6 +119,15 @@ form { position: relative; display: flex; flex-direction: column; padding: .2rem
 /* the composer: the message, then the settings pill, the microphone and Send, in one card */
 .card { display: flex; flex-direction: column; gap: .25rem; padding: .35rem .4rem .4rem; border: 1px solid var(--_line);
   border-radius: 16px; background: var(--_surface); }
+/* images pasted into the message, until it goes: thumbnails, each with ✕ */
+.pasted { display: flex; flex-wrap: wrap; gap: .35rem; padding: .1rem .15rem 0; }
+.thumb { position: relative; display: block; }
+.thumb img { display: block; height: 3.5rem; max-width: 7rem; object-fit: cover; border: 1px solid var(--_line);
+  border-radius: 8px; }
+.unpaste { position: absolute; top: -.35rem; inset-inline-end: -.35rem; width: 1.25rem; height: 1.25rem; padding: 0;
+  font-size: .7rem; line-height: 1; color: var(--chat-text, CanvasText); background: var(--chat-bg, Canvas);
+  border: 1px solid var(--_line); border-radius: 50%; cursor: pointer; }
+.unpaste:hover { border-color: var(--_muted); }
 .card:focus-within { border-color: color-mix(in srgb, var(--_accent) 55%, var(--_line)); }
 .grow { flex: 1; }
 .pill { display: inline-flex; align-items: center; gap: .3rem; max-width: 70%; padding: .22rem .65rem; font-size: .78rem;

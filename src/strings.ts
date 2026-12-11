@@ -91,6 +91,9 @@ export const ENGLISH = {
   dictationReady: "Dictation is ready: press the microphone and speak.",
   images: "{count} image(s)",
   nothingAsked: "(nothing asked)",
+  removeImage: "Remove this image",
+  imageQuestion: "What does this image show?",
+  imagesQuestion: "What do these images show?",
 };
 
 export const FRENCH: Strings = {
@@ -180,6 +183,9 @@ export const FRENCH: Strings = {
   dictationReady: "La dictée est prête : appuyez sur le micro et parlez.",
   images: "{count} image(s)",
   nothingAsked: "(rien demandé)",
+  removeImage: "Retirer cette image",
+  imageQuestion: "Que montre cette image ?",
+  imagesQuestion: "Que montrent ces images ?",
 };
 
 export const ARABIC: Strings = {
@@ -267,6 +273,9 @@ export const ARABIC: Strings = {
   dictationReady: "الإملاء جاهز: اضغط على الميكروفون وتكلم.",
   images: "{count} صورة",
   nothingAsked: "(لا سؤال)",
+  removeImage: "إزالة هذه الصورة",
+  imageQuestion: "ماذا تُظهر هذه الصورة؟",
+  imagesQuestion: "ماذا تُظهر هذه الصور؟",
 };
 
 /** The panel's words for a language ("fr", "ar-TN"…): French or Arabic, else English. */

@@ -124,6 +124,79 @@ test("panel: the user's choices kept where the page says (storage), found again 
   expect(localStorage.getItem("acp-chat-settings:fake")).toBeNull();
 });
 
+/** Types `text` in the box and presses Enter; waits for the answer. */
+async function type(chat: AcpChat, text: string): Promise<void> {
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  box.value = text;
+  box.dispatchEvent(new Event("input"));
+  const answers = $$(chat, ".agent").length;
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
+  await until(() => $$(chat, ".agent .text").length > answers && !$(chat, ".agent:last-child .thinking"));
+}
+
+/** A key in the box; whether the panel took it (preventDefault). */
+function key(chat: AcpChat, name: string): boolean {
+  const event = new KeyboardEvent("keydown", { key: name, cancelable: true });
+  $(chat, "textarea")!.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test("panel: ↑ / ↓ in the box go back through the messages sent, then to what was being typed", async () => {
+  const chat = await panel();
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  await type(chat, "first");
+  await type(chat, "second");
+  expect(key(chat, "ArrowUp")).toBe(true);
+  expect(box.value).toBe("second");
+  key(chat, "ArrowUp");
+  expect(box.value).toBe("first");
+  expect(key(chat, "ArrowUp")).toBe(true); // the oldest: it stays
+  expect(box.value).toBe("first");
+  key(chat, "ArrowDown");
+  expect(box.value).toBe("second");
+  key(chat, "ArrowDown");
+  expect(box.value).toBe("");
+  expect(key(chat, "ArrowDown")).toBe(false);
+  // something typed: ↑ is the box's own (moves in it), nothing brought back over it
+  box.value = "my own";
+  box.dispatchEvent(new Event("input"));
+  expect(key(chat, "ArrowUp")).toBe(false);
+  expect(box.value).toBe("my own");
+});
+
+/** Pastes `files` in the box, as the browser does (its clipboard's items); whether the text paste was stopped. */
+function paste(chat: AcpChat, files: File[], text = false): boolean {
+  const event = new Event("paste", { cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      items: files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file })),
+      types: [...(text ? ["text/plain"] : []), "Files"],
+    },
+  });
+  $(chat, "textarea")!.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+test("panel: images pasted show above the message (✕ removes one) and go with it", async () => {
+  const chat = await panel();
+  const png = () => new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
+  expect(paste(chat, [png()])).toBe(true); // an image alone: nothing written in the box
+  expect(paste(chat, [png()], true)).toBe(false); // with its text: the text too
+  expect($$(chat, ".pasted .thumb")).toHaveLength(2);
+  $(chat, ".pasted .unpaste")!.click();
+  expect($$(chat, ".pasted .thumb")).toHaveLength(1);
+  // not an image: the paste is the browser's
+  expect(paste(chat, [new File(["x"], "a.txt", { type: "text/plain" })], true)).toBe(false);
+  expect($$(chat, ".pasted .thumb")).toHaveLength(1);
+  const sent: { text: string; images: Blob[] }[] = [];
+  chat.addEventListener("send", (event) => sent.push((event as CustomEvent).detail));
+  await type(chat, "show");
+  expect(sent[0].images).toHaveLength(1);
+  expect($(chat, ".pasted")!.hidden).toBe(true);
+  expect($(chat, ".user .images")!.textContent).toMatch(/1 image/);
+  expect(JSON.parse($(chat, ".agent:last-child .text")!.textContent!).blocks).toEqual(["text", "image"]);
+});
+
 test("panel: a typed message fires a cancelable send event, which the page may take over", async () => {
   const chat = await panel();
   const box = $(chat, "textarea") as HTMLTextAreaElement;
