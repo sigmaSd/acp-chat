@@ -89,10 +89,16 @@ export { directionOf, markdown } from "./panel/markdown.ts";
 export { ENGLISH, FRENCH } from "./strings.ts";
 export type { Strings } from "./strings.ts";
 
+/** Where the panel keeps the user's choices: localStorage, or the page's own (`chat.storage`). */
+export type ChoiceStorage = Pick<Storage, "getItem" | "setItem">;
+
 const AGENT_KEY = "acp-chat-agent";
 /** Each agent's model and effort, as chosen last: `acp-chat-settings:<agent>` → {model: "sonnet"}. */
 const SETTINGS_KEY = "acp-chat-settings:";
-/** Each agent's menus as last seen (`acp-chat-menus:<agent>`), shown at once while its conversation opens. */
+/**
+ * Each agent's menus as last seen (`acp-chat-menus:<agent>`), shown at once while its conversation opens: in
+ * localStorage always, not `storage` (not a choice; a model list can be long).
+ */
 const MENUS_KEY = "acp-chat-menus:";
 const LABELS: Record<string, keyof Strings> = { model: "model", thought_level: "effort" };
 
@@ -103,6 +109,12 @@ export class AcpChat extends HTMLElement {
   refs: Refs | null = null;
   /** What the page shows now: sent with each message for the agent to read first (not shown in the chat). */
   context: (() => string) | null = null;
+  /**
+   * Where the user's choices are kept (the agent, each agent's model and effort), to be found again next time:
+   * the page's localStorage when null. A page whose address changes (a server on a new port at each start)
+   * gives one that outlives it. Read when the agents are listed, after the panel is in the page: set it then.
+   */
+  storage: ChoiceStorage | null = null;
   /** Checks the right-to-left passages of each finished answer; its verdicts show beside them. */
   check: Check | null = null;
   /**
@@ -284,7 +296,7 @@ export class AcpChat extends HTMLElement {
       .addEventListener("click", () => this.start(this.#startedWith, undefined, this.#about ?? undefined));
     this.#picker.addEventListener("change", () => {
       try {
-        localStorage.setItem(AGENT_KEY, this.#picker.value);
+        this.#choiceStore().setItem(AGENT_KEY, this.#picker.value);
       } catch {
         // storage off: the choice lasts for this page only
       }
@@ -685,9 +697,14 @@ export class AcpChat extends HTMLElement {
     this.#settings.querySelector(".model")?.setAttribute("aria-expanded", "false");
   }
 
+  /** The user's choices' storage: the page's, or the one it gave (`storage`). */
+  #choiceStore(): ChoiceStorage {
+    return this.storage ?? localStorage;
+  }
+
   #saved(agent: string): Record<string, string> {
     try {
-      return JSON.parse(localStorage.getItem(SETTINGS_KEY + agent) ?? "{}") as Record<string, string>;
+      return JSON.parse(this.#choiceStore().getItem(SETTINGS_KEY + agent) ?? "{}") as Record<string, string>;
     } catch {
       return {}; // storage off, or not ours
     }
@@ -695,7 +712,7 @@ export class AcpChat extends HTMLElement {
 
   #save(agent: string, category: string, value: string): void {
     try {
-      localStorage.setItem(
+      this.#choiceStore().setItem(
         SETTINGS_KEY + agent,
         JSON.stringify({ ...this.#saved(agent), [category]: value }),
       );
@@ -969,7 +986,7 @@ export class AcpChat extends HTMLElement {
         this.#dictation.offer(languages ?? [], models);
       let saved: string | null = null;
       try {
-        saved = localStorage.getItem(AGENT_KEY);
+        saved = this.#choiceStore().getItem(AGENT_KEY);
       } catch {
         // storage off
       }

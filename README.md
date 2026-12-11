@@ -149,6 +149,10 @@ A page the user moves around in can say more, as it goes:
   from the history), each right-to-left passage is checked against what that answer's tools returned, and the
   verdict shows beside it (✓ or ⚠ and the note). A model may retype a quote instead of copying it; this is
   where the page catches it.
+- `chat.storage = { getItem, setItem }`: where the user's choices are kept (the agent, each agent's model and
+  effort), found again next time; the page's localStorage when not given. A page whose address changes (a
+  server on a new port at each start) gives one that outlives it. A saved model the agent no longer offers is
+  skipped: its default.
 - The panel: a header (its title, `heading="…"`, else "Chat"; History, New chat, and Maximise when offered),
   the conversation, and a composer card: the message, then one pill with the agent, model and effort
   ("Codex · 6.2 Sol · High", opening their menus), the microphone and a round Send.

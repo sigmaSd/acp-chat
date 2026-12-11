@@ -97,6 +97,33 @@ test("panel: a question and its answer as it streams; the label shown, the event
   expect($$(chat, ".copy")).toHaveLength(2);
 });
 
+test("panel: the user's choices kept where the page says (storage), found again there", async () => {
+  const kept = new Map<string, string>([["acp-chat-settings:fake", JSON.stringify({ model: "large" })]]);
+  const storage = {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  };
+  localStorage.clear();
+  const page = document.createElement("div");
+  const chat = document.createElement("acp-chat") as AcpChat;
+  chat.setAttribute("endpoint", "/chat/");
+  page.append(chat);
+  document.body.append(page);
+  chat.storage = storage; // after it's in the page, as a page does: read once the agents are listed
+  await until(() => $(chat, "select.agents option") !== null);
+  // the model chosen last time, from the page's storage
+  await chat.send("settings");
+  expect($(chat, ".agent .text")!.textContent).toMatch(/model=large/);
+  // another effort: kept there, not in localStorage
+  const effort = $(chat, ".settings select") as HTMLSelectElement;
+  const other = [...effort.options].find((option) => option.value !== effort.value)!.value;
+  effort.value = other;
+  effort.dispatchEvent(new Event("change"));
+  await until(() => kept.get("acp-chat-settings:fake")?.includes(other) ?? false);
+  expect(JSON.parse(kept.get("acp-chat-settings:fake")!)).toEqual({ model: "large", thought_level: other });
+  expect(localStorage.getItem("acp-chat-settings:fake")).toBeNull();
+});
+
 test("panel: a typed message fires a cancelable send event, which the page may take over", async () => {
   const chat = await panel();
   const box = $(chat, "textarea") as HTMLTextAreaElement;
