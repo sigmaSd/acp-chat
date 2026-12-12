@@ -3,11 +3,12 @@
 // app gets none of them, only the app's tool servers. Each agent turns things off differently, and new
 // versions add new tools, so this is checked by `node tools/probe.ts`, which asks each agent what it can call.
 //
-//   Claude    @agentclientprotocol/claude-agent-acp (it bundles its own Claude Code): no built-in tools,
+//   Claude    @agentclientprotocol/claude-agent-acp over the user's own `claude`: no built-in tools,
 //             only the MCP servers given (not the account's connectors), no settings files, our system prompt.
-//   Codex     @agentclientprotocol/codex-acp (it bundles its own Codex): CODEX_CONFIG turns off every tool
-//             feature on by default and the user's own MCP servers (~/.codex/config.toml), read-only sandbox,
-//             no web search; our instructions as developer ones.
+//   Codex     @agentclientprotocol/codex-acp over the user's own `codex`: CODEX_CONFIG turns off every tool
+//             feature on by default and the user's own MCP servers (~/.codex/config.toml), gives a model
+//             catalog without the tools a model brings itself (codexCatalog), read-only sandbox, no web
+//             search; our instructions as developer ones.
 //   opencode  `opencode acp` (built in): every permission denied but the app's tools (read and shell offered
 //             but refused, which its free models need), no project config and none of the user's Claude Code
 //             files; instructions go before the first message.
@@ -18,17 +19,26 @@
 // and WebFetch, Codex's live search, opencode's websearch and webfetch.
 //
 // The adapters are the app's dependencies (or on PATH); `findBin` looks in the app's node_modules/.bin first,
-// then on PATH, then where installers put programs (`programFolders`).
+// then on PATH, then where installers put programs (`programFolders`). They always run over the user's own
+// `claude` or `codex` (`overProgram`), found where it was installed and signed in to their subscription, never
+// over the copies their npm packages bring (some 800 MB, which apps leave out: ignoredOptionalDependencies).
+// Not found, the agent is offered as not installed, with `install`, where to get it.
 //
-// A packaged app (Electron, a single-file bundle) doesn't carry node_modules, nor the adapters' own copies of
-// Claude Code and Codex (some 800 MB). It bundles the small adapter scripts and gives them as `adapter`: they
-// run on `node` (Electron's own, as Node) over the user's own `claude` or `codex`, found where it was
-// installed and signed in to their subscription. Not found, the agent is offered as not installed, with
-// `install`, where to get it.
+// A packaged app (Electron, a single-file bundle) doesn't carry node_modules: it bundles the small adapter
+// scripts and gives them as `adapter`, run on `node` (Electron's own, as Node).
 
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentSpec, ModelFacts, Setup } from "./agent.ts";
@@ -68,7 +78,7 @@ export type AgentOptions = {
   model?: string;
   /**
    * Claude and Codex: the adapter's script, bundled with the app (its `dist/index.js` packed into one file),
-   * run on `node` over the user's own program instead of the adapter's own copy of it.
+   * run on `node` instead of the adapter's command from node_modules.
    */
   adapter?: string;
   /**
@@ -105,17 +115,20 @@ const LOCAL_AGENT = fileURLToPath(
 );
 
 /**
- * The adapter's command for a bundled `adapter`, over the user's `program` (named to the adapter by `variable`):
- * null when there's no adapter given. Without the program, the bare name: offered as not installed.
+ * How to run the adapter over the user's own `program` (named to the adapter by `variable`), never over the
+ * copy the adapter's npm package brings: that copy may be another version than the one the user updates and
+ * signs in to, and apps leave it out (pnpm-workspace.yaml's ignoredOptionalDependencies). With `adapter`
+ * (a bundled script), on `node`; without, the adapter's own command (`findBin`) with the program's path.
+ * Without the program, the bare name: offered as not installed, with where to get it.
  */
 function overProgram(
   options: AgentOptions,
   name: string,
   variable: string,
-): { command: string; args?: string[]; env?: Record<string, string> } | null {
-  if (!options.adapter) return null;
+): { command?: string; args?: string[]; env?: Record<string, string> } {
   const program = options.program ?? findProgram(name);
   if (!program) return { command: name };
+  if (!options.adapter) return { env: { [variable]: program } };
   const node = options.node ?? process.execPath;
   return {
     command: node,
@@ -131,13 +144,12 @@ function overProgram(
 /** `spec` started as `run` says, with its environment added to what the setup gives. */
 function runAs(
   spec: AgentSpec,
-  run: { command: string; args?: string[]; env?: Record<string, string> } | null,
+  run: { command?: string; args?: string[]; env?: Record<string, string> },
 ): AgentSpec {
-  if (!run) return spec;
   const { env } = run;
   return {
     ...spec,
-    command: run.command,
+    ...(run.command ? { command: run.command } : {}),
     ...(run.args ? { args: run.args } : {}),
     prepare: (setup) => {
       const prepared = spec.prepare(setup);
@@ -201,6 +213,52 @@ export function codexOwnServers(home = process.env.CODEX_HOME || join(homedir(),
   return [...names];
 }
 
+/**
+ * What a model's catalog entry gives it besides the app's tools: since Codex 0.17x the GPT-6 models run every
+ * tool through a JavaScript `exec` runner (`tool_mode: "code_mode_only"`), and bring subagents
+ * (`collaboration.spawn_agent`… from `multi_agent_version`), messages to the user while they work
+ * (`experimental_supported_tools`) and `apply_patch`. No feature flag reaches these; the catalog does.
+ */
+const CODEX_MODEL_OFF = {
+  tool_mode: null,
+  multi_agent_version: null,
+  experimental_supported_tools: [],
+  apply_patch_tool_type: null,
+  node_repl_disabled: true,
+};
+
+/**
+ * A model catalog for Codex (its `model_catalog_json`) made from the one it fetched last
+ * ($CODEX_HOME/models_cache.json), each model with CODEX_MODEL_OFF, written beside the system's temporary
+ * files. None when Codex hasn't fetched one yet (its first run): it then uses its own, tools and all.
+ */
+export function codexCatalog(
+  home = process.env.CODEX_HOME || join(homedir(), ".codex"),
+  folder = join(tmpdir(), "acp-chat"),
+): string | undefined {
+  let catalog: { models?: unknown };
+  try {
+    catalog = JSON.parse(readFileSync(join(home, "models_cache.json"), "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(catalog.models) || catalog.models.length === 0) return undefined;
+  const models = catalog.models.map((model) =>
+    model && typeof model === "object" ? { ...model, ...CODEX_MODEL_OFF } : model,
+  );
+  const file = join(folder, "codex-models.json");
+  try {
+    mkdirSync(folder, { recursive: true });
+    // another app's Codex may be reading it: write beside it, then swap
+    const next = `${file}.${process.pid}`;
+    writeFileSync(next, JSON.stringify({ models }));
+    renameSync(next, file);
+  } catch {
+    return undefined;
+  }
+  return file;
+}
+
 /** Codex through its ACP adapter. */
 export function codex(options: AgentOptions = {}): AgentSpec {
   return runAs(codexSpec(options), overProgram(options, "codex", "CODEX_PATH"));
@@ -214,20 +272,24 @@ function codexSpec(options: AgentOptions): AgentSpec {
     command: options.command ?? findBin("codex-acp", options.root),
     // Its sessions open in "agent" mode, which may write in the working folder, whatever the config says.
     sessionOptions: { mode: "read-only" },
-    prepare: (setup: Setup) => ({
-      env: {
-        CODEX_CONFIG: JSON.stringify({
-          features: Object.fromEntries(CODEX_OFF.map((feature) => [feature, false])),
-          mcp_servers: Object.fromEntries(codexOwnServers().map((name) => [name, { enabled: false }])),
-          sandbox_mode: "read-only",
-          web_search: setup.web ? "live" : "disabled",
-          include_apply_patch_tool: false,
-          developer_instructions: setup.instructions,
-          ...(options.model ? { model: options.model } : {}),
-        }),
-      },
-      instructionsInPrompt: false,
-    }),
+    prepare: (setup: Setup) => {
+      const catalog = codexCatalog();
+      return {
+        env: {
+          CODEX_CONFIG: JSON.stringify({
+            features: Object.fromEntries(CODEX_OFF.map((feature) => [feature, false])),
+            mcp_servers: Object.fromEntries(codexOwnServers().map((name) => [name, { enabled: false }])),
+            ...(catalog ? { model_catalog_json: catalog } : {}),
+            sandbox_mode: "read-only",
+            web_search: setup.web ? "live" : "disabled",
+            include_apply_patch_tool: false,
+            developer_instructions: setup.instructions,
+            ...(options.model ? { model: options.model } : {}),
+          }),
+        },
+        instructionsInPrompt: false,
+      };
+    },
   };
 }
 

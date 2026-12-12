@@ -267,8 +267,8 @@ For example, listen on 127.0.0.1 only, check the Host header, and require a toke
 
 | Agent | How it runs | Install in the app |
 |---|---|---|
-| `claude` | `claude-agent-acp`, which bundles its own Claude Code (~185 MB) | `@agentclientprotocol/claude-agent-acp` |
-| `codex` | `codex-acp`, which bundles its own Codex (~175 MB) | `@agentclientprotocol/codex-acp` |
+| `claude` | `claude-agent-acp`, over the user's own `claude` | `@agentclientprotocol/claude-agent-acp` |
+| `codex` | `codex-acp`, over the user's own `codex` | `@agentclientprotocol/codex-acp` |
 | `opencode` | `opencode acp`, built in | nothing (opencode on PATH) |
 | `local` | acp-chat's own agent ([src/local-agent.ts](src/local-agent.ts)), on Node, over a model server on the computer | nothing (a server running: llamatop, llama-server, Ollama, LM Studio) |
 
@@ -276,6 +276,16 @@ For example, listen on 127.0.0.1 only, check the Host header, and require a toke
 installers put programs (`~/.local/bin`, `~/.opencode/bin`, npm's global folder, nvm's…: `programFolders`).
 An app started from the desktop's menu gets the session's PATH, which often lacks those. Each takes
 `{ model }` in the agent's own naming.
+
+Claude and Codex always run the user's own `claude` and `codex` (found with `findProgram`, or given as
+`program`), the ones they update and sign in to: not the copies the adapters' npm packages bring (some
+800 MB). Leave those out of the app's install in pnpm-workspace.yaml:
+
+```yaml
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-*"
+  - "@openai/codex-*"
+```
 
 ### Local models
 
@@ -302,8 +312,7 @@ the spec: `INSTALL`). With none installed, the panel says so and links each one.
 
 ### In a packaged app (Electron, a single-file bundle)
 
-A desktop app doesn't want 800 MB of Claude Code and Codex inside its installer, nor Node: the user has
-their own `claude` or `codex`, signed in to their subscription. Bundle the adapters' scripts (their
+A desktop app doesn't want node_modules inside its installer, nor Node. Bundle the adapters' scripts (their
 `dist/index.js`, packed into one file each) and give them as `adapter`:
 
 ```ts
@@ -314,8 +323,7 @@ local({ adapter: join(appDir, "local-agent.mjs") }); // acp-chat's dist/local-ag
 ```
 
 The adapter then runs on `node` (in Electron, its own executable, run as Node: `ELECTRON_RUN_AS_NODE` is
-set for it) over the user's program, found with `findProgram` (or given as `program`), through
-`CLAUDE_CODE_EXECUTABLE` and `CODEX_PATH`. Not found, the agent is offered as not installed. Put the adapter
+set for it) over the user's program, as above. Put the adapter
 scripts where other processes can read them (outside an asar archive: electron-builder's `asarUnpack`).
 
 Bundling acp-chat itself needs nothing more: the panel's code is inside the server's (`chatServer` serves
@@ -357,8 +365,8 @@ node tools/probe.ts --root path/to/your-app --model opencode/big-pickle opencode
 ```
 
 It gives each agent one harmless tool, then asks it to list everything it can call, read a file, fetch a
-web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, codex-acp 2.12.1 (Codex again on 12 December, 0.172.0), opencode
-2.4.1): all three pass; local (5 December 2026, Qwen4 35B-A3B through llamatop) passes.
+web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, codex-acp 2.12.1, opencode
+2.4.1): all three pass; Claude and Codex again on 12 December 2026, over the installed Claude Code 2.1.335 and Codex 0.171.0: both pass; local (5 December 2026, Qwen4 35B-A3B through llamatop) passes.
 
 ## Using it from an app
 

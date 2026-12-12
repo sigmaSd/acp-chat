@@ -1,10 +1,10 @@
 # To do
 
-- [ ] Codex's own tools that CODEX_OFF doesn't reach: the probe (2026-12-12, codex-acp 2.12.1, Codex 0.172.0)
-      still lists `functions.exec` (a JavaScript runner, which couldn't run `cat` or read the file),
-      `collaboration.*` (spawn_agent and the rest, though `multi_agent` is off), `apply_patch` (though
-      `include_apply_patch_tool` is false; the sandbox is read-only) and the MCP resource tools. Find which
-      settings turn them off, and make the probe fail on any tool that isn't the app's.
+- [ ] What Codex still puts in a chat's prompt besides the app's instructions (seen with `codex debug
+      prompt-input`, 2026-12-12, Codex 0.172.0): the user's skills list (~13k characters), their own
+      ~/.codex/AGENTS.md, and the `request_user_input` tool. None of it reaches anything (no tool can read
+      a skill's file), but it costs tokens and mixes the user's own instructions into an app's chat. Find the
+      settings, and check the prompt with `codex debug prompt-input` in tools/probe.ts.
 - [ ] npm: Settings → Publishing access → require 2FA and disallow tokens. The Release workflow publishes by
       itself since 0.5.1 (2026-12-08, with provenance), so tokens are no longer needed.
 - [ ] Local model on another computer: src/local-models.ts finds servers on 127.0.0.1 only. Find llamatop on

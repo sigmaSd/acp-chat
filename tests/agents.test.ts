@@ -1,13 +1,14 @@
 // Finding the agents' programs where users install them, and an app's bundled adapters run over the user's
 // own claude or codex.
 
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vite-plus/test";
 import {
   claude,
   codex,
+  codexCatalog,
   codexOwnServers,
   findProgram,
   INSTALL,
@@ -84,7 +85,7 @@ test("bundled adapters: run on the given Node over the user's program, named to 
 });
 
 test.skipIf(process.platform === "win32")(
-  "bundled adapters: without the user's program, not installed",
+  "without the user's program, not installed (bundled adapter or not)",
   () => {
     const saved = { PATH: process.env.PATH, HOME: process.env.HOME };
     process.env.PATH = join(home, "empty");
@@ -92,6 +93,8 @@ test.skipIf(process.platform === "win32")(
       const spec = claude({ adapter: "/app/claude-agent-acp.mjs", program: undefined });
       // found nowhere in this test's PATH (the real home's folders may have it: then it's a full path)
       if (!findProgram("claude")) expect(spec.command).toBe("claude");
+      // without an adapter too: the adapter's own copy is never used
+      if (!findProgram("codex")) expect(codex({ root: "/app" }).command).toBe("codex");
     } finally {
       process.env.PATH = saved.PATH;
     }
@@ -142,4 +145,70 @@ test("Codex: the user's own MCP servers are turned off, only the app's are left"
     if (before === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = before;
   }
+});
+
+test("Codex: a model catalog without the tools a model brings itself", () => {
+  const codexHome = join(home, "codex-catalog");
+  mkdirSync(codexHome, { recursive: true });
+  expect(codexCatalog(codexHome, join(home, "catalogs"))).toBeUndefined(); // Codex never ran
+  writeFileSync(
+    join(codexHome, "models_cache.json"),
+    JSON.stringify({
+      fetched_at: "2026-12-12T00:00:00Z",
+      models: [
+        {
+          slug: "gpt-6.2-sol",
+          context_window: 500000,
+          tool_mode: "code_mode_only",
+          multi_agent_version: "v2",
+          experimental_supported_tools: ["send_message_to_user_async"],
+          apply_patch_tool_type: "freeform",
+          node_repl_disabled: false,
+        },
+      ],
+    }),
+  );
+  const file = codexCatalog(codexHome, join(home, "catalogs"))!;
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+    models: [
+      {
+        slug: "gpt-6.2-sol",
+        context_window: 500000,
+        tool_mode: null,
+        multi_agent_version: null,
+        experimental_supported_tools: [],
+        apply_patch_tool_type: null,
+        node_repl_disabled: true,
+      },
+    ],
+  });
+
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  try {
+    const config = JSON.parse(
+      codex({ command: "x" }).prepare({ instructions: "", toolServers: [] }).env!.CODEX_CONFIG!,
+    );
+    expect(config.model_catalog_json).toMatch(/codex-models\.json$/);
+  } finally {
+    if (before === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = before;
+  }
+});
+
+test("Claude and Codex run over the user's own program, never the adapter's copy", () => {
+  // found: the adapter from node_modules, told where the program is
+  const spec = claude({
+    command: "/app/node_modules/.bin/claude-agent-acp",
+    program: "/home/a/.local/bin/claude",
+  });
+  expect(spec.command).toBe("/app/node_modules/.bin/claude-agent-acp");
+  expect(spec.prepare({ instructions: "", toolServers: [] }).env).toMatchObject({
+    CLAUDE_CODE_EXECUTABLE: "/home/a/.local/bin/claude",
+  });
+  const cx = codex({ command: "/app/node_modules/.bin/codex-acp", program: "/usr/bin/codex" });
+  expect(cx.command).toBe("/app/node_modules/.bin/codex-acp");
+  expect(cx.prepare({ instructions: "", toolServers: [] }).env).toMatchObject({
+    CODEX_PATH: "/usr/bin/codex",
+  });
 });

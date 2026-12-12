@@ -680,6 +680,8 @@ test("store: chats can be renamed and pinned, pinned ones come first in their or
       };
       await events((await server.handle(call(`sessions/${id}/messages`, { json: { text } })))!);
       ids.push(id);
+      // the list is latest first, to the millisecond: two chats saved in the same one would tie
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
     const [a, b, c] = ids as [string, string, string];
     expect((await list()).map((chat) => chat.title)).toEqual(["third", "second", "first"]);
