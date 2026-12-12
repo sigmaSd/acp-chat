@@ -12,6 +12,8 @@
       speech models out of the chat list, then voice to the PC. Needs `@sigmasd/tailnet` and llamatop's "Your
       own devices don't need the key" first. Plan: [docs/plans/remote-models.md](docs/plans/remote-models.md)
 - [ ] A gateway: the agents served as an OpenAI-style API (`/v1/models`, `/v1/chat/completions`) on port 9932,
-      separate from llamatop, for the user's own devices over Tailscale (no key). Llama Chat's tools are passed
-      to the agent as an MCP server the gateway serves, a call returned as `tool_calls` and the result resuming
-      the turn. Needs `@sigmasd/tailnet` first. Plan: [docs/plans/gateway.md](docs/plans/gateway.md)
+      separate from llamatop, for the user's own devices over Tailscale only (no key; the subscriptions' terms
+      allow one person's own use, checked 2026-12-12). Sessions by a conversation id, the client's tools as an
+      MCP server the gateway serves, a call returned as `tool_calls` and resumed by its id. Needs
+      `@sigmasd/tailnet`, and the Codex item above before Codex is served. Plan:
+      [docs/plans/gateway.md](docs/plans/gateway.md)
