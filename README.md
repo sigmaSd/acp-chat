@@ -357,7 +357,7 @@ node tools/probe.ts --root path/to/your-app --model opencode/big-pickle opencode
 ```
 
 It gives each agent one harmless tool, then asks it to list everything it can call, read a file, fetch a
-web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, codex-acp 2.12.1, opencode
+web page and run `cat`. Last run (1 December 2026, claude-agent-acp 0.113.0, codex-acp 2.12.1 (Codex again on 12 December, 0.172.0), opencode
 2.4.1): all three pass; local (5 December 2026, Qwen4 35B-A3B through llamatop) passes.
 
 ## Using it from an app

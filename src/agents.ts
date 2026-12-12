@@ -6,7 +6,8 @@
 //   Claude    @agentclientprotocol/claude-agent-acp (it bundles its own Claude Code): no built-in tools,
 //             only the MCP servers given (not the account's connectors), no settings files, our system prompt.
 //   Codex     @agentclientprotocol/codex-acp (it bundles its own Codex): CODEX_CONFIG turns off every tool
-//             feature on by default, read-only sandbox, no web search; our instructions as developer ones.
+//             feature on by default and the user's own MCP servers (~/.codex/config.toml), read-only sandbox,
+//             no web search; our instructions as developer ones.
 //   opencode  `opencode acp` (built in): every permission denied but the app's tools (read and shell offered
 //             but refused, which its free models need), no project config and none of the user's Claude Code
 //             files; instructions go before the first message.
@@ -26,7 +27,7 @@
 // `install`, where to get it.
 
 import { execFile } from "node:child_process";
-import { accessSync, constants, existsSync, readdirSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -175,6 +176,31 @@ function claudeSpec(options: AgentOptions): AgentSpec {
   };
 }
 
+/**
+ * The MCP servers the user gave Codex (`[mcp_servers.<name>]` in $CODEX_HOME/config.toml, ~/.codex by
+ * default), which it would start in every session beside the app's (the ChatGPT desktop app adds `node_repl`,
+ * which runs code). Each is turned off by name, as `enabled = false`: the session's config is merged over the
+ * file, so leaving them out isn't enough.
+ */
+export function codexOwnServers(home = process.env.CODEX_HOME || join(homedir(), ".codex")): string[] {
+  let text: string;
+  try {
+    text = readFileSync(join(home, "config.toml"), "utf8");
+  } catch {
+    return [];
+  }
+  const names = new Set<string>();
+  // [mcp_servers.name], [mcp_servers."a name"], and their sub-tables ([mcp_servers.name.env])
+  for (const m of text.matchAll(
+    /^\s*\[\s*mcp_servers\s*\.\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))/gm,
+  )) {
+    names.add(m[1] !== undefined ? JSON.parse(`"${m[1]}"`) : (m[2] ?? m[3]));
+  }
+  // mcp_servers.name.command = … as dotted keys at the top level
+  for (const m of text.matchAll(/^\s*mcp_servers\s*\.\s*([A-Za-z0-9_-]+)\s*\./gm)) names.add(m[1]);
+  return [...names];
+}
+
 /** Codex through its ACP adapter. */
 export function codex(options: AgentOptions = {}): AgentSpec {
   return runAs(codexSpec(options), overProgram(options, "codex", "CODEX_PATH"));
@@ -192,6 +218,7 @@ function codexSpec(options: AgentOptions): AgentSpec {
       env: {
         CODEX_CONFIG: JSON.stringify({
           features: Object.fromEntries(CODEX_OFF.map((feature) => [feature, false])),
+          mcp_servers: Object.fromEntries(codexOwnServers().map((name) => [name, { enabled: false }])),
           sandbox_mode: "read-only",
           web_search: setup.web ? "live" : "disabled",
           include_apply_patch_tool: false,

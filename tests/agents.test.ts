@@ -5,7 +5,15 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vite-plus/test";
-import { claude, codex, findProgram, INSTALL, opencode, programFolders } from "../src/agents.ts";
+import {
+  claude,
+  codex,
+  codexOwnServers,
+  findProgram,
+  INSTALL,
+  opencode,
+  programFolders,
+} from "../src/agents.ts";
 import { Agent } from "../src/agent.ts";
 
 const home = mkdtempSync(join(tmpdir(), "acp-chat-agents-"));
@@ -95,4 +103,43 @@ test("not installed: starting it says so, and where to get it", async () => {
   await expect(
     Agent.start(spec, { cwd: home, setup: { instructions: "", toolServers: [] } }),
   ).rejects.toThrow(`opencode isn't installed: get it at ${INSTALL.opencode}`);
+});
+
+test("Codex: the user's own MCP servers are turned off, only the app's are left", () => {
+  const codexHome = join(home, "codex-home");
+  mkdirSync(codexHome, { recursive: true });
+  writeFileSync(
+    join(codexHome, "config.toml"),
+    [
+      'model = "gpt-5.6"',
+      "[mcp_servers.node_repl]",
+      'command = "/usr/lib/chatgpt/resources/cua_node/bin/node_repl"',
+      "[mcp_servers.node_repl.env]",
+      'A = "1"',
+      '[mcp_servers."my drive"]',
+      'url = "https://example.com/mcp"',
+      "  [ mcp_servers . docs ]",
+      'command = "docs"',
+      "[profiles.fast]",
+      'model = "x"',
+    ].join("\n"),
+  );
+  expect(codexOwnServers(codexHome).sort()).toEqual(["docs", "my drive", "node_repl"]);
+  expect(codexOwnServers(join(home, "no-codex"))).toEqual([]);
+
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  try {
+    const config = JSON.parse(
+      codex({ command: "x" }).prepare({ instructions: "", toolServers: [] }).env!.CODEX_CONFIG!,
+    );
+    expect(config.mcp_servers).toEqual({
+      node_repl: { enabled: false },
+      "my drive": { enabled: false },
+      docs: { enabled: false },
+    });
+  } finally {
+    if (before === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = before;
+  }
 });

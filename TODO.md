@@ -1,10 +1,10 @@
 # To do
 
-- [ ] Codex gets the user's own MCP servers: `CODEX_CONFIG` turns features off (src/agents.ts `CODEX_OFF`)
-      but keeps every `[mcp_servers.*]` from `~/.codex/config.toml`. Seen in digest 0.1.3: Codex called
-      `node_repl` (added by the ChatGPT desktop app) and imported `node:fs/promises`, though digest's README
-      promises "three read-only tools: no files, no shell, no web". Codex sessions should get only the app's
-      tool servers; add a test with a config that declares one.
+- [ ] Codex's own tools that CODEX_OFF doesn't reach: the probe (2026-12-12, codex-acp 2.12.1, Codex 0.172.0)
+      still lists `functions.exec` (a JavaScript runner, which couldn't run `cat` or read the file),
+      `collaboration.*` (spawn_agent and the rest, though `multi_agent` is off), `apply_patch` (though
+      `include_apply_patch_tool` is false; the sandbox is read-only) and the MCP resource tools. Find which
+      settings turn them off, and make the probe fail on any tool that isn't the app's.
 - [ ] npm: Settings → Publishing access → require 2FA and disallow tokens. The Release workflow publishes by
       itself since 0.5.1 (2026-12-08, with provenance), so tokens are no longer needed.
 - [ ] Local model on another computer: src/local-models.ts finds servers on 127.0.0.1 only. Find llamatop on
