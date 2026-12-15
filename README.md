@@ -382,6 +382,25 @@ linked package resolves outside `node_modules`, so Node runs the TypeScript sour
 `vp lint`, `vp test` (against a fake agent, [tests/_fake-agent.ts](tests/_fake-agent.ts), and the panel in
 a fake DOM, [tests/element.test.ts](tests/element.test.ts)).
 
+## Your agents from your other devices: `acp-gateway`
+
+`acp-gateway` serves the agents on your computer (Claude Code, Codex, opencode) as an OpenAI-style API, so a
+chat app you already use, such as Llama Chat on your phone, can talk to them, with the phone's own tools:
+
+```sh
+# the adapters, over your own claude and codex (opencode speaks ACP itself)
+npm install -g --omit=optional @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
+npx -p @sigmasd/acp-chat acp-gateway   # http://127.0.0.1:9932/v1, and http://<your-pc>:9932/v1 over Tailscale
+```
+
+It's for reaching **your own** agents from **your own** devices, not for getting an API out of a subscription.
+Claude's and ChatGPT's plans are for their holder's own use, so it answers only this computer and your own
+devices on your tailnet (the same Tailscale user, not tagged or shared in), with no key that could be passed
+on, no LAN and no internet. The agents are the official ones, signed in by their own flows; the gateway never
+sees a credential, and it runs one turn at a time per agent. For anything past personal use, give the agents
+an API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, opencode's providers): they take it as they are. Details:
+[docs/plans/gateway.md](docs/plans/gateway.md).
+
 ## Releases
 
 Each version's notes are written by hand in [docs/releases](docs/releases) (`v<version>.md`). To release:

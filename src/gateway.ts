@@ -1,69 +1,97 @@
-// The gateway: the agents on this computer (Claude Code, opencode) served as an OpenAI-style chat API, so a
-// chat client the user already has (Llama Chat) can talk to them as it talks to a model server. Its own server
-// on 127.0.0.1:9932, beside llamatop's gateway (9931), not part of it. Plan: docs/plans/gateway.md.
+// The gateway: the agents on this computer (Claude Code, Codex, opencode) served as an OpenAI-style chat API, so
+// a chat client the user already has (Llama Chat) can talk to them as it talks to a model server, with its own
+// tools. Its own server on port 9932, beside llamatop's gateway (9931), not part of it. Plan:
+// docs/plans/gateway.md.
 //
-//   GET  /v1/models              one model per agent installed (`claude`, `opencode`), and each agent's own
-//                                models (`claude/sonnet`) once a session has listed them, all meta.ready
+//   GET  /v1/models              one model per agent installed (`claude`, `codex`, `opencode`), and each
+//                                agent's own models (`claude/sonnet`) once a session has listed them, all ready
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
-//                                the agent's thinking as `reasoning_content` (as llama-server sends it)
+//                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
+//                                calls to the client's tools as `tool_calls`
 //   GET  /health
 //
-// A chat request carries the whole conversation; an agent keeps its own. So each request is matched to an
-// agent session: by its `x-conversation` header when the client sends one, else by the user's typed messages
-// (a hash of each). The session gets only what's new (everything after the last assistant message); a
-// conversation the session didn't see (a rewind, an edited message, a chat from before) starts a new session
-// with the conversation so far given as text. The request's system message is the session's instructions.
+// Sessions. A chat request carries the whole conversation; an agent keeps its own. So each request is matched
+// to an agent session: by its `x-conversation` header when the client sends one, else by the user's typed
+// messages (a hash of each) and the last answer. The session gets only what's new (everything after the last
+// assistant message); a conversation the session didn't see (a rewind, an edited message, a chat from
+// before) starts a new session with the conversation so far given as text. The request's system message is the
+// session's instructions. `x-one-shot: 1` (a chat title, a rewrite) runs in a session closed at the end.
 // Sessions idle for 30 minutes are closed; a conversation with an id is picked up again later by the agent
 // (ACP's session/resume) from the state file, which keeps each id's session.
 //
+// The client's tools. A request's `tools` become an MCP server the gateway serves to that session (on
+// 127.0.0.1, another port, a token per session). When the agent calls one, the answer ends with
+// `finish_reason: "tool_calls"` (calls within 100 ms go out together) while the agent waits; the next request's
+// `tool` messages answer the calls by `tool_call_id`, and the turn goes on in that response. A screenshot sent
+// as a user message right after the results is folded into the last result. A call the client doesn't answer
+// in time (`holdMs`) is answered "The user's device didn't answer"; its result, when it comes later, goes
+// before the next message as text, never run again. A new user message while calls wait: the calls are
+// answered as stopped, the turn cancelled, then the message sent.
+//
 // The providers' terms (the plan's section of that name): this serves the person signed in on this computer,
-// from their own devices, through the unmodified agents signed in by their own flows. So: 127.0.0.1 only (no
-// key that could be handed on, no LAN, no internet), one turn at a time per agent (a second request waits its
-// turn), no retries, and no credential read, stored or passed on (an Authorization header is ignored). A
-// request whose Host isn't this address, or that carries an Origin (a web page), is refused, and bodies are
-// JSON only, as llamatop's gateway does.
+// from their own devices, through the unmodified agents signed in by their own flows. So: 127.0.0.1, and this
+// computer's tailnet addresses for the user's own untagged devices only (`tailscale whois`); no key that could
+// be handed on, no LAN, no internet. One turn at a time per agent (a second request waits its turn), no
+// retries, and no credential read, stored or passed on (an Authorization header is ignored). A request whose
+// Host isn't the address it came to, or that carries an Origin (a web page), is refused, and bodies are JSON
+// only, as llamatop's gateway does.
 //
-// Stop: a client that goes away (Stop, a dropped connection) cancels the answer (session/cancel); the session
-// goes on with the next message. While an answer waits its turn, starts its agent or thinks without output, a
-// comment every 15 s keeps the client's read timeout from firing. An answer past `turnLimitMs` is stopped.
-//
-// Not yet (the plan): the tailnet listeners (needs @sigmasd/tailnet), the client's tools as an MCP server, and
-// Codex (its prompt still carries the user's own skills and instructions: TODO.md). A request's `tools` are
-// ignored for now: the agent answers without them.
+// Stop: a client that goes away mid-answer (Stop, a dropped connection) cancels the turn (session/cancel); the
+// session goes on with the next message. While an answer waits its turn, starts its agent or thinks without
+// output, a comment every 15 s keeps the client's read timeout from firing. A turn past `turnLimitMs` is stopped.
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, isAbsolute } from "node:path";
-import { Agent, type AgentSpec, type ChatEvent, type Image, type Policy, type Session } from "./agent.ts";
+import {
+  Agent,
+  toolsOnly,
+  type AgentSpec,
+  type ChatEvent,
+  type Image,
+  type Session,
+  type SessionExtras,
+} from "./agent.ts";
+import { cliTailscale, Peers, tailnetHosts, tailnetSelf, type TailscaleRunner } from "./tailnet.ts";
 
 export type GatewayOptions = {
-  /** The agents served (src/agents.ts: claude(), opencode()); those not installed aren't listed. */
+  /** The agents served (src/agents.ts: claude(), codex(), opencode()); those not installed aren't listed. */
   agents: AgentSpec[];
   /** The agents' working folder: an empty one (an agent resumes a session only from the folder it began in). */
   cwd: string;
-  /** The port on 127.0.0.1: 9932 by default; 0 for any free one. */
+  /** The port, on 127.0.0.1 and the tailnet addresses: 9932 by default; 0 for any free one. */
   port?: number;
+  /**
+   * The user's own devices over Tailscale: how to run the `tailscale` command (tests pass a fake), or false for
+   * 127.0.0.1 only. Without Tailscale running, it's tried again every minute.
+   */
+  tailnet?: TailscaleRunner | false;
   /** A JSON file for what outlives the process: each conversation id's session, each agent's models. */
   state?: string;
   /** The agents' stderr, and what the gateway does. */
   log?: (line: string) => void;
-  /** Decides the agents' permission asks; by default every one is refused (no tools are given). */
-  policy?: Policy;
   /** A session unused this long is closed (30 minutes). */
   idleMs?: number;
   /** A comment this often while an answer has nothing to send (15 s). */
   keepAliveMs?: number;
-  /** An answer running this long is stopped (30 minutes). */
+  /** A turn running this long is stopped (30 minutes). */
   turnLimitMs?: number;
   /** Sessions kept open at most (20); past it, the least recently used is closed. */
   maxSessions?: number;
+  /**
+   * How long a call to the client's tools waits for its result, by agent id: a little less than the agent's own
+   * limit (Codex: 60 s by default for an MCP tool), 5 minutes for the others. `default` for any agent.
+   */
+  holdMs?: Record<string, number>;
 };
 
 export type Gateway = {
   /** The port it listens on (the one asked for, or the one given for 0). */
   port: number;
-  /** Stops listening, ends the answers under way and stops the agents. */
+  /** Where the tailnet listener is, once it is: this computer's tailnet name and addresses. */
+  tailnet(): string[];
+  /** Stops listening, ends the turns under way and stops the agents. */
   close(): Promise<void>;
 };
 
@@ -71,15 +99,22 @@ const PORT = 9932;
 const HOSTS = ["127.0.0.1", "localhost", "[::1]"];
 /** Images and long chats, base64: big, but not unbounded. */
 const BODY_LIMIT = 64 << 20;
-/** How long a stopped answer may take to end before its session is given up. */
+/** How long a stopped turn may take to end before its session is given up. */
 const STOP_WAIT_MS = 15_000;
+/** Calls the agent makes this close together go out in one response. */
+const BATCH_MS = 100;
+const HOLD_MS: Record<string, number> = { default: 5 * 60_000, codex: 55_000 };
 /** Without a system message: the instructions a session gets. */
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant, chatting with the user.";
-/** In a replay, each message at most, and each tool result (characters). */
+/** In a replay, each message at most, each tool result (characters), and the images kept. */
 const REPLAY_MESSAGE = 20_000;
 const REPLAY_TOOL = 2_000;
+const REPLAY_IMAGES = 8;
 /** Conversation ids kept in the state file at most. */
 const SAVED_MAX = 500;
+/** The client's tools' server, as the agent sees it (mcp__device__<tool>). */
+const SERVER = "device";
+const MCP_PROTOCOL = "2025-06-18";
 
 export class GatewayError extends Error {
   readonly status: number;
@@ -89,8 +124,21 @@ export class GatewayError extends Error {
   }
 }
 
-/** A message of the request, as read: its text and images; `hash`: of its own content (text, images). */
-type Message = { role: string; text: string; images: Image[]; hash: string };
+/** A tool result's content, as MCP gives it to the agent. */
+type McpContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
+/** A message of the request, as read. `hash`: of its own content, to match it to what a session saw. */
+type Message = {
+  role: string;
+  text: string;
+  images: Image[];
+  hash: string;
+  /** A tool message's call, and its result for the agent (a screenshot sent after it folded in). */
+  callId?: string;
+  result?: McpContent[];
+  /** A user message folded into the tool result before it: not a message of its own for the agent. */
+  folded?: boolean;
+};
 
 /** A chat request, read. */
 type Parsed = {
@@ -98,13 +146,46 @@ type Parsed = {
   system: string;
   /** What the session should have seen already: everything up to the last assistant message. */
   prior: Message[];
-  /** What's new: the messages after it (the user's next message, tool results). */
+  /** What's new: the messages after it (tool results, the user's next message). */
   input: Message[];
+  /** The client's tools (OpenAI's functions), when it sent some. */
+  tools: Tool[] | null;
+};
+
+type Tool = { name: string; description: string; parameters: Record<string, unknown> };
+
+/** A call to the client's tools, waiting for its result. */
+type Call = {
+  id: string;
+  name: string;
+  arguments: string;
+  answer: (content: McpContent[], error: boolean) => void;
+};
+
+/** An agent's turn: it runs on its own, and the HTTP responses read it, one after another across tool calls. */
+type Turn = {
+  events: ChatEvent[];
+  /** Calls not sent to the client yet. */
+  ready: Call[];
+  /** Calls without a result, sent or not. */
+  held: Map<string, Call>;
+  ended: boolean;
+  failure: Error | null;
+  stopping: boolean;
+  overLimit: boolean;
+  waiters: Set<() => void>;
+  /** Resolves when the agent's turn is over. */
+  finished: Promise<void>;
+  /** Starts the countdown after which a turn that doesn't stop is given up. */
+  giveUp: () => void;
 };
 
 type Conversation = {
   /** The client's id (x-conversation), or null: matched by its messages. */
   id: string | null;
+  /** Its tool endpoint's path, and the token the agent sends there. */
+  key: string;
+  token: string;
   spec: AgentSpec;
   agent: Agent;
   session: Session;
@@ -112,18 +193,31 @@ type Conversation = {
   system: string;
   /** The user's typed messages it has seen, as hashes, in order. */
   typed: string[];
-  /** A hash of the last answer's text, as sent: a client without an id must show the same. */
+  /** A hash of the last response's text, as sent: a client without an id must show the same. */
   answered: string;
   used: number;
-  busy: boolean;
+  /** The client's tools it serves (the latest request's), and whether it was opened with the tool server. */
+  tools: Tool[];
+  serving: boolean;
+  turn: Turn | null;
+  /** An HTTP response is reading its turn. */
+  reading: boolean;
+  /** Calls that timed out, by id: their tool's name (a late result is said as text, not run again). */
+  late: Map<string, string>;
+  /** Said before the next message: late results. */
+  notes: string[];
+  /** Closed after its turn (x-one-shot). */
+  oneShot: boolean;
 };
 
 type Runner = {
   agent: Promise<Agent> | null;
-  /** The turns, one after the other: each request waits for the one before. */
+  /** The turns, one after the other: each waits for the one before. */
   line: Promise<void>;
-  /** Requests in line or answering. */
+  /** Requests in line or turns running. */
   waiting: number;
+  /** Sessions being closed: the agent stops after them. */
+  closing: Set<Promise<void>>;
 };
 
 type Saved = {
@@ -142,11 +236,20 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const keepAliveMs = options.keepAliveMs ?? 15_000;
   const turnLimitMs = options.turnLimitMs ?? 30 * 60_000;
   const maxSessions = options.maxSessions ?? 20;
+  const holds = { ...HOLD_MS, ...options.holdMs };
   // findBin gives back the bare name when it found nothing
   const installed = options.agents.filter((spec) => isAbsolute(spec.command));
   const runners = new Map<string, Runner>();
   const conversations = new Set<Conversation>();
+  /**
+   * The tool endpoints, by key: registered before the session opens (Claude connects to its tool servers
+   * during session/new), their conversation once it has one.
+   */
+  const endpoints = new Map<string, { token: string; tools: Tool[]; conversation?: Conversation }>();
   const saved = load(options.state);
+  const servers: Server[] = [];
+  let tailnetAt: string[] = [];
+  let closed = false;
 
   function save(): void {
     if (!options.state) return;
@@ -165,10 +268,18 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   function runnerFor(spec: AgentSpec): Runner {
     let runner = runners.get(spec.id);
     if (!runner) {
-      runner = { agent: null, line: Promise.resolve(), waiting: 0 };
+      runner = { agent: null, line: Promise.resolve(), waiting: 0, closing: new Set() };
       runners.set(spec.id, runner);
     }
     return runner;
+  }
+
+  /** Only calls to the session's own tools of the client: anything else the agent asks for is refused. */
+  function allowed(ask: { title: string; sessionId?: string }): boolean {
+    const conversation = [...conversations].find((candidate) => candidate.session.id === ask.sessionId);
+    if (!conversation?.serving) return false;
+    const names = conversation.tools.map((tool) => tool.name);
+    return toolsOnly({ instructions: "", toolServers: [{ name: SERVER, command: "", tools: names }] })(ask);
   }
 
   /** The agent for a spec, started if it isn't running (first use, or it died). */
@@ -180,8 +291,13 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     }
     const starting = Agent.start(spec, {
       cwd: options.cwd,
-      setup: { instructions: DEFAULT_INSTRUCTIONS, toolServers: [] },
-      policy: options.policy,
+      // the tool server's name, for an agent that allows tools per process (opencode: device_*); each session
+      // gets its own server, with its own tools
+      setup: {
+        instructions: DEFAULT_INSTRUCTIONS,
+        toolServers: [{ name: SERVER, url: "http://127.0.0.1/", tools: ["*"] }],
+      },
+      policy: allowed,
       log,
     });
     runner.agent = starting;
@@ -191,15 +307,17 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     return starting;
   }
 
-  /** Stops an agent with no session left and no request waiting for it. */
+  /** Stops an agent with no session left and nothing waiting for it. */
   function settle(spec: AgentSpec): void {
     const runner = runners.get(spec.id);
     if (!runner?.agent || runner.waiting > 0) return;
     if ([...conversations].some((conversation) => conversation.spec.id === spec.id)) return;
     const starting = runner.agent;
     runner.agent = null;
+    const closing = [...runner.closing];
     void starting.then(
-      (agent) => {
+      async (agent) => {
+        await Promise.allSettled(closing);
         log(`gateway: ${spec.label} has no session left: stopped`);
         agent.close();
       },
@@ -207,56 +325,78 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     );
   }
 
+  const busy = (conversation: Conversation) => conversation.turn !== null || conversation.reading;
+
+  /** Forgets a conversation here (its session is closed by `drop`, or already lost). */
+  function forget(conversation: Conversation): void {
+    conversations.delete(conversation);
+    if (endpoints.get(conversation.key)?.conversation === conversation) endpoints.delete(conversation.key);
+  }
+
   function drop(conversation: Conversation): void {
-    if (!conversations.delete(conversation)) return;
-    conversation.agent.closeSession(conversation.session).catch((error: Error) => {
+    if (!conversations.has(conversation)) return;
+    forget(conversation);
+    const { closing } = runnerFor(conversation.spec);
+    const closed = conversation.agent.closeSession(conversation.session).catch((error: Error) => {
       log(`gateway: ${conversation.spec.label}: closing a session: ${error.message}`);
     });
+    closing.add(closed);
+    void closed.then(() => closing.delete(closed));
   }
 
   /**
-   * The session this request goes on with, if one has seen exactly what came before its new messages; `seen`:
-   * how many of the new messages it saw already (a message stopped before any answer, which the client then
-   * sends again with the next: Llama Chat leaves an empty answer out).
+   * How many of the request's new typed messages the conversation saw already (a message stopped before any
+   * answer, which Llama Chat sends again with the next, its empty answer left out), or null when it didn't see
+   * exactly what came before them. `waiting`: a turn waiting for tool results, which a request goes on with.
    */
+  function seen(
+    conversation: Conversation,
+    spec: AgentSpec,
+    parsed: Parsed,
+    waiting: boolean,
+  ): number | null {
+    const typed = typedOf(parsed.prior);
+    const fresh = typedOf(parsed.input);
+    if (
+      conversation.spec.id !== spec.id ||
+      conversation.system !== hash(parsed.system) ||
+      conversation.oneShot ||
+      !conversation.agent.running ||
+      conversation.reading ||
+      (conversation.turn !== null) !== waiting ||
+      !sameList(conversation.typed.slice(0, typed.length), typed)
+    )
+      return null;
+    const extra = conversation.typed.slice(typed.length);
+    // something new must be left to send, unless the request answers a waiting turn's calls
+    const room = waiting ? fresh.length + 1 : Math.max(fresh.length, 1);
+    if (extra.length >= room || !sameList(extra, fresh.slice(0, extra.length))) return null;
+    return extra.length;
+  }
+
+  /** The conversation this request goes on with (see `seen`), if one fits. */
   function pick(
     spec: AgentSpec,
     parsed: Parsed,
     id: string | null,
+    waiting: boolean,
   ): { conversation: Conversation; seen: number } | null {
-    const system = hash(parsed.system);
-    const typed = typedOf(parsed.prior);
-    const fresh = typedOf(parsed.input);
-    const seen = (conversation: Conversation): number | null => {
-      if (
-        conversation.spec.id !== spec.id ||
-        conversation.system !== system ||
-        !conversation.agent.running ||
-        conversation.busy ||
-        !sameList(conversation.typed.slice(0, typed.length), typed)
-      )
-        return null;
-      const extra = conversation.typed.slice(typed.length);
-      // something new must be left to send
-      if (extra.length >= Math.max(fresh.length, 1) || !sameList(extra, fresh.slice(0, extra.length)))
-        return null;
-      return extra.length;
-    };
     if (id !== null) {
       const known = [...conversations].find((conversation) => conversation.id === id);
-      const count = known ? seen(known) : null;
+      const count = known ? seen(known, spec, parsed, waiting) : null;
       if (known && count !== null) return { conversation: known, seen: count };
       // a rewind, an edit, another agent: a new session (with the chat so far)
-      if (known && !known.busy) drop(known);
+      if (known && !waiting && !busy(known)) drop(known);
       return null;
     }
     // Without an id, two chats begun alike are told apart by the answer each got: the request's last one,
     // or none when the session's last answer was stopped empty (and left out).
     const answered = parsed.prior.findLast((message) => message.role === "assistant")?.hash;
+    const typed = typedOf(parsed.prior);
     let best: { conversation: Conversation; seen: number } | null = null;
     for (const conversation of conversations) {
       if (conversation.id !== null || (best && conversation.used < best.conversation.used)) continue;
-      const count = seen(conversation);
+      const count = seen(conversation, spec, parsed, waiting);
       if (count === null) continue;
       const fits =
         count === 0
@@ -273,11 +413,30 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     agent: Agent,
     parsed: Parsed,
     id: string | null,
-  ): Promise<{ conversation: Conversation; text: string }> {
+    oneShot: boolean,
+  ): Promise<{ conversation: Conversation; replayed: boolean }> {
     const system = hash(parsed.system);
-    const input = inputText(parsed.input);
+    const key = randomUUID();
+    const token = randomBytes(24).toString("base64url");
+    const tools = parsed.tools ?? [];
+    const extras = {
+      instructions: parsed.system,
+      toolServers:
+        tools.length > 0
+          ? [
+              {
+                name: SERVER,
+                url: `http://127.0.0.1:${toolPort}/mcp/${key}`,
+                headers: { authorization: `Bearer ${token}` },
+                tools: tools.map((tool) => tool.name),
+              },
+            ]
+          : [],
+    };
     const make = (session: Session): Conversation => ({
       id,
+      key,
+      token,
       spec,
       agent,
       session,
@@ -285,8 +444,38 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       typed: [],
       answered: "",
       used: Date.now(),
-      busy: false,
+      tools,
+      serving: tools.length > 0,
+      turn: null,
+      reading: false,
+      late: new Map(),
+      notes: [],
+      oneShot,
     });
+    const endpoint: { token: string; tools: Tool[]; conversation?: Conversation } = { token, tools };
+    if (tools.length > 0) endpoints.set(key, endpoint);
+    const opened = (session: Session, replayed: boolean) => {
+      const conversation = make(session);
+      endpoint.conversation = conversation;
+      return { conversation, replayed };
+    };
+    try {
+      return await openSession(spec, agent, parsed, id, extras, opened);
+    } catch (failure) {
+      endpoints.delete(key);
+      throw failure;
+    }
+  }
+
+  async function openSession(
+    spec: AgentSpec,
+    agent: Agent,
+    parsed: Parsed,
+    id: string | null,
+    extras: SessionExtras,
+    opened: (session: Session, replayed: boolean) => { conversation: Conversation; replayed: boolean },
+  ): Promise<{ conversation: Conversation; replayed: boolean }> {
+    const system = hash(parsed.system);
     const before = id !== null ? saved.conversations[id] : undefined;
     if (
       before &&
@@ -295,30 +484,26 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       sameList(before.typed, typedOf(parsed.prior))
     ) {
       try {
-        const session = await agent.resumeSession(before.session, { instructions: parsed.system });
+        const session = await agent.resumeSession(before.session, extras);
         log(`gateway: ${spec.label}: conversation ${id} resumed`);
-        return { conversation: make(session), text: input };
+        return opened(session, false);
       } catch (error) {
         log(`gateway: ${spec.label}: can't resume ${id}, replaying it: ${(error as Error).message}`);
       }
     }
-    const session = await agent.newSession({ instructions: parsed.system });
-    return {
-      conversation: make(session),
-      text: parsed.prior.length > 0 ? replay(parsed.prior, input) : input,
-    };
+    const session = await agent.newSession(extras);
+    return opened(session, parsed.prior.length > 0);
   }
 
-  /** Closes the least recently used sessions past `maxSessions`, and those idle past `idleMs`. */
+  /** Closes sessions idle past `idleMs`, then the least recently used past `maxSessions`. */
   function prune(): void {
     const now = Date.now();
-    const idle = [...conversations].filter((conversation) => !conversation.busy);
-    for (const conversation of idle) {
-      if (now - conversation.used > idleMs) drop(conversation);
+    for (const conversation of conversations) {
+      if (!busy(conversation) && now - conversation.used > idleMs) drop(conversation);
     }
-    const open = [...conversations].filter((conversation) => !conversation.busy);
-    open.sort((a, b) => a.used - b.used);
-    while (conversations.size > maxSessions && open.length > 0) drop(open.shift()!);
+    const idle = [...conversations].filter((conversation) => !busy(conversation));
+    idle.sort((a, b) => a.used - b.used);
+    while (conversations.size > maxSessions && idle.length > 0) drop(idle.shift()!);
     for (const spec of installed) settle(spec);
   }
   const sweep = setInterval(prune, Math.min(idleMs, 60_000));
@@ -340,8 +525,198 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     await conversation.session.setOption(option.id, model);
   }
 
+  function notify(turn: Turn): void {
+    for (const wake of turn.waiters) wake();
+    turn.waiters.clear();
+  }
+
+  /** Stops a turn: its waiting calls answered as stopped, the agent asked to cancel. */
+  function stopTurn(conversation: Conversation, turn: Turn, why: string): void {
+    if (turn.stopping || turn.ended) return;
+    turn.stopping = true;
+    for (const call of turn.held.values()) call.answer([{ type: "text", text: why }], true);
+    turn.held.clear();
+    turn.ready.length = 0;
+    conversation.session.cancel();
+    turn.giveUp();
+  }
+
+  /** Starts the agent's turn on its own; `release` frees the agent's line when it's over. */
+  function startTurn(conversation: Conversation, text: string, images: Image[], release: () => void): Turn {
+    let giveUp: () => void = () => {};
+    const gaveUp = new Promise<"gave up">((resolve) => {
+      giveUp = () => setTimeout(() => resolve("gave up"), STOP_WAIT_MS).unref();
+    });
+    const turn: Turn = {
+      events: [],
+      ready: [],
+      held: new Map(),
+      ended: false,
+      failure: null,
+      stopping: false,
+      overLimit: false,
+      waiters: new Set(),
+      finished: Promise.resolve(),
+      giveUp,
+    };
+    conversation.turn = turn;
+    conversation.used = Date.now();
+    runnerFor(conversation.spec).waiting++;
+    const limit = setTimeout(() => {
+      turn.overLimit = true;
+      stopTurn(conversation, turn, "The answer took too long: stopped.");
+    }, turnLimitMs);
+    limit.unref();
+    const { spec } = conversation;
+    turn.finished = (async () => {
+      const events = conversation.session.prompt(text, images)[Symbol.asyncIterator]();
+      try {
+        for (;;) {
+          const next = await Promise.race([events.next(), gaveUp]);
+          if (next === "gave up") {
+            // the agent didn't confirm the stop: this session is lost, the next message starts another
+            log(`gateway: ${spec.label} didn't stop a turn: its session is given up`);
+            void events.return(undefined);
+            forget(conversation);
+            conversation.agent.forget(conversation.session);
+            break;
+          }
+          if (next.done) break;
+          if (next.value.type === "end") log(`gateway: ${spec.label}: turn over (${next.value.stopReason})`);
+          turn.events.push(next.value);
+          notify(turn);
+        }
+      } catch (error) {
+        // the agent died, or the session failed: the next message starts afresh
+        turn.failure = error as Error;
+        forget(conversation);
+      } finally {
+        clearTimeout(limit);
+        for (const call of turn.held.values()) call.answer([{ type: "text", text: "The turn ended." }], true);
+        turn.held.clear();
+        turn.ended = true;
+        conversation.turn = null;
+        conversation.used = Date.now();
+        if (conversation.id !== null && conversations.has(conversation)) {
+          saved.conversations[conversation.id] = {
+            agent: spec.id,
+            session: conversation.session.id,
+            system: conversation.system,
+            typed: conversation.typed,
+            used: conversation.used,
+          };
+          save();
+        }
+        release();
+        runnerFor(spec).waiting--;
+        notify(turn);
+        if (conversation.oneShot && !conversation.reading) drop(conversation);
+        prune();
+      }
+    })();
+    return turn;
+  }
+
+  /**
+   * An HTTP response reads the turn: its events as they come, until the turn ends or calls the client's tools
+   * (then the response ends with them, and the turn waits). A client that goes away mid-answer stops the turn.
+   */
+  async function read(
+    conversation: Conversation,
+    turn: Turn,
+    answer: Answer,
+    signal: AbortSignal,
+  ): Promise<void> {
+    conversation.reading = true;
+    const flush = () => {
+      for (const event of turn.events.splice(0)) answer.event(event);
+    };
+    const onAbort = () => stopTurn(conversation, turn, "The user stopped this.");
+    signal.addEventListener("abort", onAbort, { once: true });
+    const aborted = new Promise<void>((resolve) =>
+      signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    try {
+      for (;;) {
+        flush();
+        if (signal.aborted) return;
+        if (turn.ready.length > 0 && !turn.stopping) {
+          // calls close together go out together; the text before them first
+          await Promise.race([new Promise((resolve) => setTimeout(resolve, BATCH_MS)), aborted]);
+          if (signal.aborted) return;
+          flush();
+          answer.toolCalls(turn.ready.splice(0));
+          return;
+        }
+        if (turn.ended) {
+          if (turn.failure) throw turn.failure;
+          if (turn.overLimit)
+            answer.fail(504, `stopped: the answer took longer than ${duration(turnLimitMs)}`);
+          else answer.finish();
+          return;
+        }
+        await Promise.race([new Promise<void>((resolve) => turn.waiters.add(resolve)), aborted]);
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      conversation.reading = false;
+      conversation.answered = answerHash(answer.text);
+      conversation.used = Date.now();
+      if (conversation.oneShot && turn.ended) drop(conversation);
+    }
+  }
+
+  /** A call from the agent to the client's tools: held until the client answers, or `holdMs`. */
+  function call(
+    conversation: Conversation,
+    name: string,
+    args: unknown,
+  ): Promise<{ content: McpContent[]; isError: boolean }> {
+    const turn = conversation.turn;
+    if (!turn || turn.stopping)
+      return Promise.resolve({
+        content: [{ type: "text", text: "Not now: the turn is over." }],
+        isError: true,
+      });
+    return new Promise((resolve) => {
+      const id = `call_${randomBytes(12).toString("hex")}`;
+      const hold = holds[conversation.spec.id] ?? holds.default;
+      const timer = setTimeout(() => {
+        if (!turn.held.has(id)) return;
+        log(`gateway: ${conversation.spec.label}: ${name} (${id}) got no result in ${duration(hold)}`);
+        turn.held.delete(id);
+        const at = turn.ready.findIndex((candidate) => candidate.id === id);
+        if (at >= 0) turn.ready.splice(at, 1);
+        conversation.late.set(id, name);
+        resolve({
+          content: [{ type: "text", text: "The user's device didn't answer in time." }],
+          isError: true,
+        });
+      }, hold);
+      timer.unref();
+      const pending: Call = {
+        id,
+        name,
+        arguments: JSON.stringify(args ?? {}),
+        answer: (content, error) => {
+          clearTimeout(timer);
+          resolve({ content, isError: error });
+        },
+      };
+      log(`gateway: ${conversation.spec.label}: calls the client's ${name} (${id})`);
+      turn.held.set(id, pending);
+      turn.ready.push(pending);
+      notify(turn);
+    });
+  }
+
   async function chat(req: IncomingMessage, res: ServerResponse, body: unknown): Promise<void> {
-    const request = (body ?? {}) as { model?: unknown; messages?: unknown; stream?: unknown };
+    const request = (body ?? {}) as {
+      model?: unknown;
+      messages?: unknown;
+      stream?: unknown;
+      tools?: unknown;
+    };
     if (typeof request.model !== "string" || !request.model)
       throw new GatewayError(400, 'say which agent in "model" (GET /v1/models lists them)');
     const slash = request.model.indexOf("/");
@@ -349,133 +724,156 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const model = slash < 0 ? undefined : request.model.slice(slash + 1);
     const spec = installed.find((candidate) => candidate.id === agentId);
     if (!spec) throw new GatewayError(404, `no model "${request.model}" here (GET /v1/models lists them)`);
-    const parsed = parse(request.messages);
+    const parsed = parse(request.messages, request.tools);
     if (!parsed.input.some((message) => message.role === "user" || message.role === "tool"))
       throw new GatewayError(400, "nothing to answer: the last message is the assistant's");
     const header = req.headers["x-conversation"];
     const id = typeof header === "string" && header ? header : null;
     if (id !== null && (id.length > 200 || !/^[\x21-\x7e]+$/.test(id)))
       throw new GatewayError(400, "x-conversation: an id of up to 200 printable characters");
+    const once = req.headers["x-one-shot"];
+    const oneShot = id === null && typeof once === "string" && !/^(0|false|no)?$/i.test(once);
 
     const answer = new Answer(res, request.model, request.stream === true, keepAliveMs);
     const stop = new AbortController();
     res.on("close", () => {
       if (!answer.ended) stop.abort();
     });
-    const stopped = new Promise<void>((resolve) =>
-      stop.signal.addEventListener("abort", () => resolve(), { once: true }),
-    );
-
-    // one turn at a time per agent: wait for the one before
+    // counted from here, so the agent isn't stopped as unused while this request opens its session
     const runner = runnerFor(spec);
     runner.waiting++;
-    let release!: () => void;
-    const mine = new Promise<void>((resolve) => (release = resolve));
-    const before = runner.line;
-    runner.line = before.then(() => mine);
     try {
       answer.start();
-      await Promise.race([before, stopped]);
+      const agent = await agentFor(spec);
       if (stop.signal.aborted) return;
-      await turn(spec, parsed, id, model, answer, stop.signal);
+
+      // a turn waiting for this client's tool results goes on
+      const waiting = oneShot ? null : pick(spec, parsed, id, true);
+      const delivered = new Set<string>();
+      if (waiting) {
+        const { conversation } = waiting;
+        const turn = conversation.turn!;
+        const input = afterSeen(parsed.input, waiting.seen);
+        deliver(conversation, turn, input, delivered);
+        if (conversation.serving && parsed.tools) conversation.tools = parsed.tools;
+        if (!input.some((message) => message.role === "user" && !message.folded)) {
+          conversation.typed = typedOf([...parsed.prior, ...parsed.input]);
+          await read(conversation, turn, answer, stop.signal);
+          return;
+        }
+        // the user wrote again: the waiting calls are answered as stopped, the turn ends, the message goes next
+        stopTurn(conversation, turn, "The user stopped this and wrote again.");
+        await turn.finished;
+        if (stop.signal.aborted) return;
+      } else if (id !== null) {
+        // the chat went back (an edit, a rewind) while its turn waited for results: that turn stops
+        const known = [...conversations].find((conversation) => conversation.id === id);
+        if (known?.turn && !known.reading) {
+          stopTurn(known, known.turn, "The user went back in the chat.");
+          await known.turn?.finished;
+        }
+      }
+
+      // one turn at a time per agent: wait for the one before
+      let release!: () => void;
+      const mine = new Promise<void>((resolve) => (release = resolve));
+      const before = runner.line;
+      runner.line = before.then(() => mine);
+      let started = false;
+      try {
+        await Promise.race([
+          before,
+          new Promise<void>((resolve) =>
+            stop.signal.addEventListener("abort", () => resolve(), { once: true }),
+          ),
+        ]);
+        if (stop.signal.aborted) return;
+        const picked = oneShot ? null : pick(spec, parsed, id, false);
+        let conversation = picked?.conversation;
+        let replayed = false;
+        if (!conversation) {
+          const opened = await open(spec, agent, parsed, id, oneShot);
+          conversation = opened.conversation;
+          replayed = opened.replayed;
+          conversations.add(conversation);
+          // the conversation's session before (another agent's, a rewind): this one goes on
+          for (const other of conversations) {
+            if (id !== null && other !== conversation && other.id === id && !busy(other)) drop(other);
+          }
+        }
+        const current = conversation;
+        if (parsed.tools) {
+          if (current.serving) current.tools = parsed.tools;
+          else if (parsed.tools.length > 0)
+            log(`gateway: ${spec.label}: tools sent to a session opened without them: not offered`);
+        }
+        await useModel(current, model);
+        const input = afterSeen(parsed.input, picked?.seen ?? 0);
+        lateResults(current, input, delivered);
+        const lateNow = current.notes.splice(0);
+        // results already given to their calls, or said as late ones, aren't sent again
+        const fresh = input.filter(
+          (message) => message.role !== "tool" || !delivered.has(message.callId ?? ""),
+        );
+        const images = fresh.flatMap((message) => message.images);
+        let text = inputText(fresh);
+        let replayImages: Image[] = [];
+        if (replayed) {
+          const told = replay(parsed.prior, text, agent.readsImages);
+          text = told.text;
+          replayImages = told.images;
+        }
+        if (lateNow.length > 0) text = `${lateNow.join("\n\n")}\n\n${text}`;
+        if (images.length > 0 && !agent.readsImages)
+          throw new GatewayError(400, `${spec.label} doesn't read images`);
+        if (stop.signal.aborted) return;
+        current.typed = typedOf([...parsed.prior, ...parsed.input]);
+        const turn = startTurn(current, text.trim() || "(go on)", [...replayImages, ...images], release);
+        started = true;
+        await read(current, turn, answer, stop.signal);
+      } finally {
+        if (!started) release();
+      }
     } catch (error) {
       if (stop.signal.aborted) return;
       const status = error instanceof GatewayError ? error.status : 502;
       log(`gateway: ${spec.label}: ${(error as Error).message}`);
       answer.fail(status, (error as Error).message);
     } finally {
-      release();
       runner.waiting--;
       prune();
     }
   }
 
-  async function turn(
-    spec: AgentSpec,
-    parsed: Parsed,
-    id: string | null,
-    model: string | undefined,
-    answer: Answer,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const agent = await agentFor(spec);
-    if (signal.aborted) return;
-    const picked = pick(spec, parsed, id);
-    let conversation = picked?.conversation;
-    let text = inputText(afterSeen(parsed.input, picked?.seen ?? 0));
-    if (!conversation) {
-      const opened = await open(spec, agent, parsed, id);
-      conversation = opened.conversation;
-      text = opened.text;
-      conversations.add(conversation);
-      // the conversation's session before (another agent's, one that was answering): this one goes on
-      for (const other of conversations) {
-        if (id !== null && other !== conversation && other.id === id && !other.busy) drop(other);
+  /** The request's tool results, given to the calls waiting for them; results for calls past theirs, kept. */
+  function deliver(conversation: Conversation, turn: Turn, input: Message[], delivered: Set<string>): void {
+    for (const message of input) {
+      if (message.role !== "tool") continue;
+      const held = turn.held.get(message.callId ?? "");
+      if (held) {
+        log(`gateway: ${conversation.spec.label}: ${held.name} (${held.id}) answered`);
+        turn.held.delete(held.id);
+        held.answer(message.result ?? [], false);
+        delivered.add(held.id);
       }
     }
-    const current = conversation;
-    await useModel(current, model);
-    const images = parsed.input.flatMap((message) => message.images);
-    if (images.length > 0 && !agent.readsImages)
-      throw new GatewayError(400, `${spec.label} doesn't read images`);
-    if (signal.aborted) return;
+    lateResults(conversation, input, delivered);
+  }
 
-    current.busy = true;
-    current.used = Date.now();
-    // the agent is about to see them
-    current.typed = typedOf([...parsed.prior, ...parsed.input]);
-    let overLimit = false;
-    let giveUp: () => void = () => {};
-    const gaveUp = new Promise<"gave up">((resolve) => {
-      giveUp = () => setTimeout(() => resolve("gave up"), STOP_WAIT_MS).unref();
-    });
-    const cancel = () => {
-      current.session.cancel();
-      giveUp();
-    };
-    signal.addEventListener("abort", cancel, { once: true });
-    const limit = setTimeout(() => {
-      overLimit = true;
-      cancel();
-    }, turnLimitMs);
-    const events = current.session.prompt(text, images)[Symbol.asyncIterator]();
-    try {
-      for (;;) {
-        const next = await Promise.race([events.next(), gaveUp]);
-        if (next === "gave up") {
-          // the agent didn't confirm the stop: this session is lost, the next message starts another
-          log(`gateway: ${spec.label} didn't stop an answer: its session is given up`);
-          void events.return(undefined);
-          conversations.delete(current);
-          current.agent.forget(current.session);
-          break;
-        }
-        if (next.done) break;
-        answer.event(next.value);
-      }
-    } catch (error) {
-      // the agent died, or the session failed: the next message starts afresh
-      conversations.delete(current);
-      throw error;
-    } finally {
-      clearTimeout(limit);
-      signal.removeEventListener("abort", cancel);
-      current.busy = false;
-      current.used = Date.now();
-      current.answered = answerHash(answer.text);
+  /** Results for calls that timed out: kept to say as text before the next message, never run again. */
+  function lateResults(conversation: Conversation, input: Message[], delivered: Set<string>): void {
+    for (const message of input) {
+      const name = message.role === "tool" ? conversation.late.get(message.callId ?? "") : undefined;
+      if (name === undefined) continue;
+      conversation.late.delete(message.callId!);
+      delivered.add(message.callId!);
+      const result = (message.result ?? [])
+        .map((part) => (part.type === "text" ? part.text : "[an image]"))
+        .join("\n");
+      conversation.notes.push(
+        `[The user's device answered your earlier call to ${name} after it had timed out (it's done, don't call it again): ${cut(result, REPLAY_TOOL)}]`,
+      );
     }
-    if (current.id !== null && conversations.has(current)) {
-      saved.conversations[current.id] = {
-        agent: spec.id,
-        session: current.session.id,
-        system: current.system,
-        typed: current.typed,
-        used: current.used,
-      };
-      save();
-    }
-    if (overLimit) answer.fail(504, `stopped: the answer took longer than ${duration(turnLimitMs)}`);
-    else answer.finish();
   }
 
   function models(): unknown[] {
@@ -498,9 +896,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   }
 
   let port = options.port ?? PORT;
-  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function handle(req: IncomingMessage, res: ServerResponse, hosts: string[]): Promise<void> {
     const host = (req.headers.host ?? "").toLowerCase();
-    if (!HOSTS.some((name) => host === `${name}:${port}`)) return error(res, 403, "refused (address)");
+    if (!hosts.includes(host)) return error(res, 403, "refused (address)");
     if (req.headers.origin !== undefined)
       return error(res, 403, "refused: web pages may not use the gateway");
     const path = new URL(req.url ?? "/", "http://x").pathname;
@@ -512,41 +910,176 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       res.writeHead(200, { "content-type": "application/json" });
       return void res.end('{"status":"ok"}');
     }
-    if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions")) {
-      if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? ""))
-        throw new GatewayError(415, "send JSON (content-type: application/json)");
-      let body: unknown;
-      try {
-        body = JSON.parse((await readBody(req)).toString("utf8"));
-      } catch (failure) {
-        if (failure instanceof GatewayError) throw failure;
-        throw new GatewayError(400, "the body isn't JSON");
-      }
-      return chat(req, res, body);
-    }
+    if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions"))
+      return chat(req, res, await jsonBody(req));
     error(res, 404, `no ${req.method} ${path} here`);
   }
 
-  const server = createServer((req, res) => {
-    handle(req, res).catch((failure: Error) => {
+  const serve = (hosts: () => string[], peers?: Peers) =>
+    createServer((req, res) => {
+      void (async () => {
+        // over the tailnet: one of the user's own devices, before anything else
+        if (peers && !(await peers.allowed(req.socket.remoteAddress)))
+          return error(res, 403, "refused: only your own devices, over Tailscale");
+        await handle(req, res, hosts());
+      })().catch((failure: Error) => {
+        error(res, failure instanceof GatewayError ? failure.status : 500, failure.message);
+      });
+    });
+  const listen = (server: Server, at: string, on: number) =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(on, at, () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+
+  // the client's tools, for the agents: 127.0.0.1 only, any free port, a token per session
+  const tools = createServer((req, res) => {
+    mcp(req, res).catch((failure: Error) => {
       error(res, failure instanceof GatewayError ? failure.status : 500, failure.message);
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
+  await listen(tools, "127.0.0.1", 0);
+  const toolAddress = tools.address();
+  const toolPort = typeof toolAddress === "object" && toolAddress ? toolAddress.port : 0;
+  servers.push(tools);
+
+  /** MCP's streamable HTTP, the plain-JSON half: each request a POST, each answer a JSON body. */
+  async function mcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const host = (req.headers.host ?? "").toLowerCase();
+    if (host !== `127.0.0.1:${toolPort}` && host !== `localhost:${toolPort}`)
+      return error(res, 403, "refused (address)");
+    if (req.headers.origin !== undefined)
+      return error(res, 403, "refused: web pages may not use the gateway");
+    const key = /^\/mcp\/([\w-]+)$/.exec(new URL(req.url ?? "/", "http://x").pathname)?.[1];
+    const endpoint = key ? endpoints.get(key) : undefined;
+    const sent = /^bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim() ?? "";
+    if (!endpoint || !same(sent, endpoint.token)) return error(res, 401, "wrong or missing token");
+    if (req.method === "DELETE") return void res.writeHead(200).end();
+    if (req.method !== "POST") return void res.writeHead(405, { allow: "POST, DELETE" }).end();
+    const body = await jsonBody(req);
+    const messages = (Array.isArray(body) ? body : [body]) as {
+      id?: unknown;
+      method?: unknown;
+      params?: unknown;
+    }[];
+    const answers = await Promise.all(
+      messages.map(async (message) => {
+        if (message.id === undefined || message.id === null) return null; // a notification
+        try {
+          return { jsonrpc: "2.0", id: message.id, result: await rpc(endpoint, message) };
+        } catch (failure) {
+          return {
+            jsonrpc: "2.0",
+            id: message.id,
+            error: { code: -32601, message: (failure as Error).message },
+          };
+        }
+      }),
+    );
+    const replies = answers.filter(Boolean);
+    if (replies.length === 0) return void res.writeHead(202).end();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(Array.isArray(body) ? replies : replies[0]));
+  }
+
+  async function rpc(
+    endpoint: { tools: Tool[]; conversation?: Conversation },
+    message: { method?: unknown; params?: unknown },
+  ): Promise<unknown> {
+    const { conversation } = endpoint;
+    const tools = conversation?.tools ?? endpoint.tools;
+    const params = (message.params ?? {}) as {
+      protocolVersion?: unknown;
+      name?: unknown;
+      arguments?: unknown;
+    };
+    switch (message.method) {
+      case "initialize":
+        return {
+          protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : MCP_PROTOCOL,
+          capabilities: { tools: {} },
+          serverInfo: { name: SERVER, version: "1" },
+          instructions: "The tools of the device the user is chatting from.",
+        };
+      case "ping":
+        return {};
+      case "tools/list":
+        return {
+          tools: tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.parameters,
+          })),
+        };
+      case "tools/call": {
+        const name = typeof params.name === "string" ? params.name : "";
+        if (!tools.some((tool) => tool.name === name)) throw new Error(`no tool named ${name}`);
+        if (!conversation) throw new Error("the session isn't open yet");
+        return call(conversation, name, params.arguments);
+      }
+      default:
+        throw new Error(`not supported: ${String(message.method)}`);
+    }
+  }
+
+  const loopback = serve(() => HOSTS.map((name) => `${name}:${port}`));
+  await listen(loopback, "127.0.0.1", port);
+  const address = loopback.address();
   port = typeof address === "object" && address ? address.port : port;
+  servers.push(loopback);
+
+  // the user's own devices: the tailnet addresses on the same port, when Tailscale runs (tried again until it does)
+  let retry: NodeJS.Timeout | null = null;
+  async function joinTailnet(run: TailscaleRunner): Promise<void> {
+    try {
+      const self = await tailnetSelf(run);
+      const peers = new Peers(run, self.user);
+      const hosts = tailnetHosts(self, port);
+      const started: Server[] = [];
+      try {
+        for (const ip of self.ips) {
+          const server = serve(() => hosts, peers);
+          await listen(server, ip, port);
+          started.push(server);
+        }
+      } catch (failure) {
+        for (const server of started) server.close();
+        throw failure;
+      }
+      if (closed) {
+        for (const server of started) server.close();
+        return;
+      }
+      servers.push(...started);
+      tailnetAt = [self.dnsName, ...self.ips];
+      log(`gateway: on the tailnet too, for your own devices: http://${self.name}:${port}/v1`);
+    } catch (failure) {
+      log(`gateway: not on the tailnet (${(failure as Error).message}): trying again in a minute`);
+      retry = setTimeout(() => void joinTailnet(run), 60_000);
+      retry.unref();
+    }
+  }
+  if (options.tailnet !== false) await joinTailnet(options.tailnet ?? cliTailscale);
 
   return {
     port,
+    tailnet: () => tailnetAt,
     close: async () => {
+      closed = true;
       clearInterval(sweep);
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
+      if (retry) clearTimeout(retry);
+      await Promise.all(
+        servers.map(
+          (server) =>
+            new Promise<void>((resolve) => {
+              server.close(() => resolve());
+              server.closeAllConnections();
+            }),
+        ),
+      );
       for (const runner of runners.values())
         await runner.agent?.then((agent) => agent.close()).catch(() => {});
       runners.clear();
@@ -570,11 +1103,6 @@ class Answer {
   #lastWrite = 0;
   ended = false;
 
-  /** The answer's text so far, as sent. */
-  get text(): string {
-    return this.#content;
-  }
-
   constructor(res: ServerResponse, model: string, stream: boolean, keepAliveMs: number) {
     this.#res = res;
     this.#model = model;
@@ -585,6 +1113,11 @@ class Answer {
       }, keepAliveMs);
       this.#keepAlive.unref();
     }
+  }
+
+  /** The answer's text so far, as sent. */
+  get text(): string {
+    return this.#content;
   }
 
   /** The headers, at once, so the comments can keep the connection alive while the answer waits. */
@@ -615,8 +1148,27 @@ class Answer {
     }
   }
 
+  /** The answer ends with calls to the client's tools. */
+  toolCalls(calls: Call[]): void {
+    const wire = calls.map((call, index) => ({
+      index,
+      id: call.id,
+      type: "function",
+      function: { name: call.name, arguments: call.arguments },
+    }));
+    if (this.#stream) for (const call of wire) this.#chunk({ tool_calls: [call] });
+    this.#finish = "tool_calls";
+    this.finish(
+      calls.map((call) => ({
+        id: call.id,
+        type: "function",
+        function: { name: call.name, arguments: call.arguments },
+      })),
+    );
+  }
+
   /** The answer is over. */
-  finish(): void {
+  finish(calls?: unknown[]): void {
     if (this.ended) return;
     this.ended = true;
     this.#stopKeepAlive();
@@ -642,6 +1194,7 @@ class Answer {
               role: "assistant",
               content: this.#content,
               ...(this.#reasoning ? { reasoning_content: this.#reasoning } : {}),
+              ...(calls?.length ? { tool_calls: calls } : {}),
             },
             finish_reason: finish,
           },
@@ -703,8 +1256,17 @@ function error(res: ServerResponse, status: number, message: string): void {
   res.end(JSON.stringify({ error: { message, type: "acp-gateway", code: status } }));
 }
 
-function readBody(req: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
+const same = (a: string, b: string) => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+/** A JSON body (application/json only: a page's plain form can't post here). */
+async function jsonBody(req: IncomingMessage): Promise<unknown> {
+  if (!/^application\/json\s*(;|$)/i.test(req.headers["content-type"] ?? ""))
+    throw new GatewayError(415, "send JSON (content-type: application/json)");
+  const body = await new Promise<Buffer>((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (chunk: Buffer) => {
@@ -717,6 +1279,11 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
+  try {
+    return JSON.parse(body.toString("utf8"));
+  } catch {
+    throw new GatewayError(400, "the body isn't JSON");
+  }
 }
 
 function load(file: string | undefined): Saved {
@@ -734,6 +1301,10 @@ function duration(ms: number): string {
   return ms < 60_000 ? `${ms / 1000} s` : `${Math.round(ms / 60_000)} minutes`;
 }
 
+function cut(text: string, most: number): string {
+  return text.length > most ? `${text.slice(0, most)}… [cut: ${text.length - most} more characters]` : text;
+}
+
 /** An answer's hash, its spacing aside (a client may trim what it shows). */
 function answerHash(text: string): string {
   return hash(text.trim());
@@ -747,8 +1318,35 @@ function typedOf(messages: Message[]): string[] {
   return messages.filter((message) => message.role === "user").map((message) => message.hash);
 }
 
+/** The client's tools: OpenAI's function tools. */
+function parseTools(raw: unknown): Tool[] | null {
+  if (raw === undefined || raw === null) return null;
+  if (!Array.isArray(raw)) throw new GatewayError(400, '"tools": a list of function tools');
+  const tools: Tool[] = [];
+  for (const item of raw as {
+    type?: unknown;
+    function?: { name?: unknown; description?: unknown; parameters?: unknown };
+  }[]) {
+    const fn = item?.function;
+    if (item?.type !== "function" || typeof fn?.name !== "string" || !/^[\w-]{1,64}$/.test(fn.name))
+      throw new GatewayError(
+        400,
+        '"tools": each {type: "function", function: {name, description?, parameters?}}',
+      );
+    tools.push({
+      name: fn.name,
+      description: typeof fn.description === "string" ? fn.description : "",
+      parameters:
+        fn.parameters && typeof fn.parameters === "object"
+          ? (fn.parameters as Record<string, unknown>)
+          : { type: "object", properties: {} },
+    });
+  }
+  return tools;
+}
+
 /** A request's messages, read: their text and images, the instructions apart, split at the last answer. */
-function parse(raw: unknown): Parsed {
+function parse(raw: unknown, rawTools: unknown): Parsed {
   if (!Array.isArray(raw) || raw.length === 0)
     throw new GatewayError(400, '"messages": the conversation, as OpenAI\'s list of messages');
   const system: string[] = [];
@@ -777,19 +1375,38 @@ function parse(raw: unknown): Parsed {
         said += `\n[called ${name}(${args})]`;
       }
     }
-    if (role === "tool")
-      said = `[result of ${typeof message.tool_call_id === "string" ? message.tool_call_id : "a tool call"}] ${text}`;
+    const callId = typeof message.tool_call_id === "string" ? message.tool_call_id : undefined;
+    if (role === "tool") said = `[result of ${callId ?? "a tool call"}] ${text}`;
     const digest =
       role === "assistant"
         ? answerHash(text)
         : hash(JSON.stringify([text, images.map((image) => hash(image.data))]));
-    messages.push({ role, text: said.trim(), images, hash: digest });
+    const read: Message = { role, text: said.trim(), images, hash: digest };
+    if (role === "tool") {
+      read.callId = callId;
+      read.result = [
+        ...(text ? [{ type: "text" as const, text }] : []),
+        ...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+      ];
+      read.images = [];
+    }
+    // a screenshot sent right after a tool's result (Llama Chat's automatic message): part of that result
+    const previous = messages.at(-1);
+    if (role === "user" && images.length > 0 && previous?.role === "tool") {
+      previous.result!.push(
+        ...(text ? [{ type: "text" as const, text }] : []),
+        ...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+      );
+      read.folded = true;
+    }
+    messages.push(read);
   }
   const last = messages.findLastIndex((message) => message.role === "assistant");
   return {
     system: system.join("\n\n").trim() || DEFAULT_INSTRUCTIONS,
     prior: messages.slice(0, last + 1),
     input: messages.slice(last + 1),
+    tools: parseTools(rawTools),
   };
 }
 
@@ -822,28 +1439,41 @@ function afterSeen(input: Message[], seen: number): Message[] {
   return input.slice(at + 1);
 }
 
-/** What the session gets: the new messages' text. */
+/** What the session gets: the new messages' text (a folded screenshot went with its tool result). */
 function inputText(input: Message[]): string {
   return input
+    .filter((message) => !message.folded)
     .map((message) => message.text)
     .filter(Boolean)
     .join("\n\n");
 }
 
-/** The chat so far as text, for a session that didn't see it, then the new message. */
-function replay(prior: Message[], input: string): string {
-  const cut = (text: string, most: number) =>
-    text.length > most ? `${text.slice(0, most)}… [cut: ${text.length - most} more characters]` : text;
+/**
+ * The chat so far as text, for a session that didn't see it, then the new message; the last images of it
+ * passed on with it (to an agent that reads them).
+ */
+function replay(prior: Message[], input: string, readsImages: boolean): { text: string; images: Image[] } {
+  const all = prior.flatMap((message) => message.images);
+  const kept = readsImages ? all.slice(-REPLAY_IMAGES) : [];
+  let index = all.length - kept.length;
+  let skip = all.length - kept.length;
   const lines = [
     "This conversation began before you joined it, and you don't remember it. Here it is so far; carry on",
     "from there.",
   ];
   for (const message of prior) {
-    const images = message.images.length > 0 ? ` [${message.images.length} image(s), not kept]` : "";
+    let images = "";
+    if (message.images.length > 0) {
+      const gone = Math.min(skip, message.images.length);
+      skip -= gone;
+      const marks = message.images.slice(gone).map(() => `[image ${++index - (all.length - kept.length)}]`);
+      images = ` ${[gone ? `[${gone} image(s), not kept]` : "", ...marks].filter(Boolean).join(" ")}`;
+    }
     if (message.role === "user") lines.push("", `User: ${cut(message.text, REPLAY_MESSAGE)}${images}`);
     else if (message.role === "tool") lines.push("", cut(message.text, REPLAY_TOOL));
     else lines.push("", `You answered: ${cut(message.text, REPLAY_MESSAGE) || "(nothing)"}`);
   }
+  if (kept.length > 0) lines.push("", `(The images marked [image n] are attached, in that order.)`);
   lines.push("", "The user's next message:", "", input);
-  return lines.join("\n");
+  return { text: lines.join("\n"), images: kept };
 }

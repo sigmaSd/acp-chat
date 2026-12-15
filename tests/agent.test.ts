@@ -134,7 +134,11 @@ test("agents: Codex and opencode are configured to deny everything but the app's
   expect(codexEnv.features.shell_tool).toBe(false);
   expect(codexEnv.features.apps).toBe(false);
   expect(codexEnv.sandbox_mode).toBe("read-only");
-  expect(codexEnv.developer_instructions).toBe("Answer about the digest.");
+  // the app's instructions instead of Codex's own prompt; no skills list, no message_user tools
+  expect(codexEnv.instructions).toBe("Answer about the digest.");
+  expect(codexEnv.developer_instructions).toBe("");
+  expect(codexEnv.skills).toEqual({ include_instructions: false });
+  expect(codexEnv.features.deferred_tool_world_state).toBe(false);
 
   const open = opencode({ command: "x" }).prepare(setup);
   expect(JSON.parse(open.env!.OPENCODE_CONFIG_CONTENT!).permissions).toEqual([

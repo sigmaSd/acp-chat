@@ -8,7 +8,8 @@
 //   Codex     @agentclientprotocol/codex-acp over the user's own `codex`: CODEX_CONFIG turns off every tool
 //             feature on by default and the user's own MCP servers (~/.codex/config.toml), gives a model
 //             catalog without the tools a model brings itself (codexCatalog), read-only sandbox, no web
-//             search; our instructions as developer ones.
+//             search, no skills list or message_user tools (CODEX_PROMPT); our instructions in place of
+//             Codex's own prompt.
 //   opencode  `opencode acp` (built in): every permission denied but the app's tools (read and shell offered
 //             but refused, which its free models need), no project config and none of the user's Claude Code
 //             files; instructions go before the first message.
@@ -259,6 +260,16 @@ export function codexCatalog(
   return file;
 }
 
+/**
+ * What else Codex puts in a chat's prompt, turned off (seen with `codex debug prompt-input`, Codex 0.177.4,
+ * 2026-12-15; tools/probe.ts checks it): the list of the user's skills (~13k characters) and the deferred
+ * `message_user` tools (request_user_input). The user's own ~/.codex/AGENTS.md has no switch: it stays.
+ */
+export const CODEX_PROMPT = {
+  skills: { include_instructions: false },
+};
+const CODEX_PROMPT_FEATURES = ["deferred_tool_world_state"];
+
 /** Codex through its ACP adapter. */
 export function codex(options: AgentOptions = {}): AgentSpec {
   return runAs(codexSpec(options), overProgram(options, "codex", "CODEX_PATH"));
@@ -277,19 +288,27 @@ function codexSpec(options: AgentOptions): AgentSpec {
       return {
         env: {
           CODEX_CONFIG: JSON.stringify({
-            features: Object.fromEntries(CODEX_OFF.map((feature) => [feature, false])),
+            features: Object.fromEntries(
+              [...CODEX_OFF, ...CODEX_PROMPT_FEATURES].map((feature) => [feature, false]),
+            ),
             mcp_servers: Object.fromEntries(codexOwnServers().map((name) => [name, { enabled: false }])),
             ...(catalog ? { model_catalog_json: catalog } : {}),
             sandbox_mode: "read-only",
             web_search: setup.web ? "live" : "disabled",
             include_apply_patch_tool: false,
-            developer_instructions: setup.instructions,
+            ...CODEX_PROMPT,
+            // the app's instructions in place of Codex's own prompt (a coding agent's, ~28k characters);
+            // developer instructions empty, else the adapter would take the user's own from config.toml
+            instructions: setup.instructions,
+            developer_instructions: "",
             ...(options.model ? { model: options.model } : {}),
           }),
         },
         instructionsInPrompt: false,
       };
     },
+    // a session's own instructions: ACP's systemPrompt, which the adapter adds as developer instructions
+    sessionInstructions: (text) => ({ systemPrompt: { mode: "append", content: [{ type: "text", text }] } }),
   };
 }
 

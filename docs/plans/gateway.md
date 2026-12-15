@@ -3,16 +3,17 @@
 acp-chat drives Claude Code, Codex and opencode for one app, in that app's server. A gateway serves them to the
 user's other devices instead, over the API every chat client speaks (`/v1/models`, `/v1/chat/completions`),
 the way llamatop serves local models. The first client is Llama Chat on the phone, with the phone's own tools
-(browser, reminders, alarms, files). Proposed on 2026-12-12, reviewed and rewritten the same day. A first,
-loopback-only step was built on 2026-12-15: see "Built so far" and "Still to do" at the end.
+(browser, reminders, alarms, files). Proposed on 2026-12-12, reviewed and rewritten the same day. Built on
+2026-12-15: see "Built" and "Still to do" at the end for where it differs from the plan below.
 
 **Separate from llamatop.** Its own server and port (9932; llamatop's gateway is 9931), its own process and
 updates, and it works on a computer without llamatop. A client that wants both lists both servers (Llama Chat
 needs several servers for this: its TODO.md).
 
-**Needs first:** `@sigmasd/tailnet`
+**Needed first:** `@sigmasd/tailnet`
 ([helix-top's plan](../../../helix-top/docs/plans/tailnet-package.md)), and Codex limited to the app's tool
-servers (TODO.md, first item): until then the gateway serves Claude and opencode only.
+servers (TODO.md). The package doesn't exist yet, so src/tailnet.ts carries helix-top's code in its shape, to
+be swapped for it; Codex's prompt was settled on 2026-12-15 (below).
 
 ## The providers' terms (checked 2026-12-12)
 
@@ -141,55 +142,54 @@ for two minutes.
 **Later:** ACP itself over a WebSocket, for clients that want the plan, permission prompts and each tool call as
 it happens.
 
-## Built so far (2026-12-15)
+## Built (2026-12-15)
 
-The loopback-only first step, before `@sigmasd/tailnet` exists: `gateway()` (src/gateway.ts) and the
-`acp-gateway` command (src/gateway-cli.ts), serving Claude and opencode; tests in tests/gateway.test.ts.
+`gateway()` (src/gateway.ts), the `acp-gateway` command (src/gateway-cli.ts), src/tailnet.ts; tests in
+tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client's tools over MCP) and a fake
+`tailscale`. All of the plan above, with these choices:
 
-- **Listener:** 127.0.0.1 only, port 9932. Host must be 127.0.0.1, localhost or [::1] on that port; a request
-  with an `Origin` is refused; chat bodies are JSON only (415 otherwise), 64 MB at most. Any `Authorization` is
-  ignored: no key, no credential handled.
-- **`/v1/models`:** one model per installed agent, then each agent's own models (`claude/sonnet`) once a session
-  has listed them (kept in the state file across restarts), all `meta.ready: true`, `meta.kind: "chat"`.
-- **`/v1/chat/completions`:** streamed or whole; text, thinking as `reasoning_content`, OpenAI finish reasons;
-  errors after the headers as a `data: {"error": …}` event. Images as `data:` URLs only (the gateway fetches
-  nothing); an agent that doesn't read images gets a 400. Unknown fields are ignored. `tools` are ignored too
-  for now: the agent answers without them.
-- **Sessions:** by `x-conversation` when sent, else by the typed user messages plus the last answer's text
-  (two chats begun alike stay apart). A rewind or edit opens a new session with the chat replayed (tool calls
-  and results included, capped). A message stopped before any answer, sent again with the next (Llama Chat
-  leaves the empty answer out), isn't sent twice. The system message is the session's instructions (new in
-  `Agent`: `SessionExtras.instructions`); the model asked for is set on the session.
-- **Lifetimes:** sessions idle 30 minutes are closed (`Agent.closeSession`: ACP's session/close where the agent
-  has it, Claude's adapter does); at most 20 open; an agent with no session left is stopped. A conversation
-  id's session is kept in the state file (`~/.local/state/acp-gateway/state.json`) and resumed
-  (session/resume) when the chat comes back, also after a restart; if the agent can't, the chat is replayed.
-- **Terms:** one turn at a time per agent (a second request waits, with keep-alives), no retries. Stop (the
-  client goes away) cancels the turn; an agent that doesn't confirm within 15 s loses that session. A
-  comment every 15 s while nothing is sent; a turn past 30 minutes is stopped.
-- **Checked by hand:** one short Claude turn with curl (3 s, through digest's `claude-agent-acp`); Llama Chat
-  desktop's own client code (its `Gateway`, `apiMessages`) against the gateway with the fake agent: models,
-  streaming, thinking, and a chat going on in its session without `x-conversation`.
-
-Differs from the plan above: without an id, a request with no tools isn't a one-shot closed at the end (Llama
-Chat desktop sends neither id nor tools with every message); every session is matched, and a title request
-(another system message) opens a session of its own that's closed when idle or past the 20.
+- **Listeners:** 127.0.0.1, and this computer's tailnet addresses on the same port when Tailscale runs (tried
+  again every minute until it does; `--no-tailnet` for this computer only). The tailnet listener checks the
+  peer first (`tailscale whois`: same user, untagged), then Host (its names and addresses) and Origin, as the
+  loopback one does. Chat bodies JSON only.
+- **The client's tools:** an MCP endpoint per session on another 127.0.0.1 port, `/mcp/<key>` with a bearer
+  token per session, plain-JSON streamable HTTP (no server-sent stream). It's registered before session/new:
+  Claude connects to its tool servers while the session opens. The server is called `device`; the agent's
+  permission asks pass only for the session's own tools of the client (`PermissionAsk.sessionId`, new in
+  `Agent`), and opencode, which allows tools per process, gets `device_*`. A session opened without tools
+  keeps none: tools a later request brings aren't offered (Llama Chat sends them from the first message).
+- **Holding a call:** 5 minutes, Codex 55 s (its MCP tool timeout, 60 s by default, can't be raised through
+  its adapter). Not measured with the "hold a call 6 minutes" probe: `holdMs` takes other values.
+- **One-shots:** `x-one-shot: 1` instead of "no id and no tools", which would also catch every message of a
+  client that sends neither (Llama Chat desktop until now). Without an id, sessions are matched by the typed
+  messages and the last answer's text.
+- **Instructions per session:** Claude and opencode as before (session/new `_meta`, the first prompt); Codex
+  through ACP's `systemPrompt` (`AgentSpec.sessionInstructions`), which its adapter adds to the developer
+  instructions.
+- **Codex's prompt** (TODO.md's item, settled): `skills.include_instructions = false` drops the skills list,
+  `features.deferred_tool_world_state = false` the `message_user` tools, and `instructions` replaces Codex's
+  own ~28k-character prompt with the app's (all acp-chat apps, not only the gateway). The user's own
+  ~/.codex/AGENTS.md has no switch in Codex 0.177.4 and stays. `node tools/probe.ts --prompt-only codex`
+  checks it with `codex debug prompt-input`, nothing sent to a model.
+- **Replays** carry the last 8 images of the chat, marked `[image n]` in the text.
+- **Stop:** a response that goes away mid-answer stops the turn (held calls answered "The user stopped this.",
+  session/cancel); one that ended with `tool_calls` doesn't. A request that edits a chat with an id while its
+  turn waits for results stops that turn first.
+- **Checked by hand (2026-12-15):** Claude with a client tool (the call out as `tool_calls`, the result back
+  by id, "It's 17:42 (5:42 PM) on your phone"); Codex with a system message only per-session instructions
+  could carry ("Bonjour !"); opencode (big-pickle, a free model) calling the client's tool; the tailnet
+  listener answering this computer by its tailnet name and address; Llama Chat desktop's own client code
+  against the gateway (fake agent).
 
 ## Still to do
 
-- **Tailnet listeners** (needs `@sigmasd/tailnet`): the tailnet addresses, own untagged devices only, same Host
-  and Origin rules; then the phone.
-- **The client's tools** as an MCP server the gateway serves per session (127.0.0.1 only, a token per session):
-  calls out as `tool_calls`, held calls resumed by `tool_call_id`, ~100 ms batching, the hold-time probe in
-  tools/probe.ts, late results as text, Stop during a held call (answer it, `session/cancel`, then the new
-  message). Instructions per session work already; the tool servers are still per agent process (`Setup`).
-- **Codex**, once TODO.md's first item is settled. Its instructions are per process (`CODEX_CONFIG`
-  `developer_instructions`), so per-session instructions need another way there (the first prompt).
-- **Images in a replay** are said as "[n image(s), not kept]"; a screenshot folded into a tool result comes
-  with the tools.
-- **README** section before it ships in a release (the bin is in package.json): your own agents from your own
-  devices, why there's no key, the API key choice for anything past personal use. Look at both providers'
-  terms again then.
-- **Llama Chat:** send `x-conversation` (its `Conversation.id`), list several servers (llamatop and this), and
-  maybe mark title/rewrite requests as one-shots (a header) so they don't hold a session open.
-
+- **`@sigmasd/tailnet`:** move src/tailnet.ts into the package when it exists (helix-top's plan), and use its
+  `listen`.
+- **The hold time, measured:** the "hold a call 6 minutes" check in tools/probe.ts for each agent, then
+  `HOLD_MS` from it.
+- **By hand, on the phone:** Llama Chat on the phone with Claude over the tailnet, a reminder made through the
+  phone's tool, a confirm card left for two minutes.
+- **A tool list that changes** mid-session (`notifications/tools/list_changed` needs the server-sent half of
+  MCP's HTTP transport).
+- **Later:** ACP itself over a WebSocket, for clients that want the plan, permission prompts and each tool call
+  as it happens.

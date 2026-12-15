@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import type { AgentSpec } from "../src/agent.ts";
 import { gateway, type Gateway, type GatewayOptions } from "../src/gateway.ts";
+import type { TailscaleRunner } from "../src/tailnet.ts";
 
 const fakeAgent = new URL("./_fake-agent.ts", import.meta.url).pathname;
 const cwd = new URL(".", import.meta.url).pathname;
@@ -22,10 +23,10 @@ const fake: AgentSpec = {
 };
 const missing: AgentSpec = { ...fake, id: "missing", label: "Missing", command: "not-installed" };
 
-type Message = { role: string; content: unknown; tool_call_id?: string };
+type Message = { role: string; content: unknown; tool_call_id?: string; tool_calls?: unknown[] };
 
 function start(options: Partial<GatewayOptions> = {}): Promise<Gateway> {
-  return gateway({ agents: [fake, missing], cwd, port: 0, ...options });
+  return gateway({ agents: [fake, missing], cwd, port: 0, tailnet: false, ...options });
 }
 
 function post(
@@ -50,6 +51,7 @@ async function read(response: Response) {
   let finish: string | null = null;
   let error: string | null = null;
   let role: string | null = null;
+  const calls: { id: string; name: string; arguments: string }[] = [];
   for (const line of raw.split("\n")) {
     if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
     const data = JSON.parse(line.slice(6));
@@ -60,8 +62,19 @@ async function read(response: Response) {
     content += choice.delta.content ?? "";
     reasoning += choice.delta.reasoning_content ?? "";
     finish = choice.finish_reason ?? finish;
+    for (const call of choice.delta.tool_calls ?? [])
+      calls[call.index] = { id: call.id, name: call.function.name, arguments: call.function.arguments };
   }
-  return { raw, content, reasoning, finish, error, role, done: raw.trimEnd().endsWith("data: [DONE]") };
+  return {
+    raw,
+    content,
+    reasoning,
+    finish,
+    error,
+    role,
+    calls,
+    done: raw.trimEnd().endsWith("data: [DONE]"),
+  };
 }
 
 /** Asks and reads the streamed answer's text. */
@@ -396,6 +409,298 @@ test("gateway: another address, a web page, a body that isn't JSON and an unknow
       400,
     );
     expect((await fetch(`http://127.0.0.1:${served.port}/v1/embeddings`)).status).toBe(404);
+  } finally {
+    await served.close();
+  }
+});
+
+const TOOLS = ["clock", "alarm"].map((name) => ({
+  type: "function",
+  function: { name, description: `The phone's ${name}`, parameters: { type: "object", properties: {} } },
+}));
+
+/** The assistant message a client keeps for an answer that called tools. */
+function called(content: string, calls: { id: string; name: string; arguments: string }[]): Message {
+  return {
+    role: "assistant",
+    content,
+    tool_calls: calls.map((call) => ({
+      id: call.id,
+      type: "function",
+      function: { name: call.name, arguments: call.arguments },
+    })),
+  };
+}
+const result = (id: string, content: unknown): Message => ({ role: "tool", tool_call_id: id, content });
+
+async function ask(served: Gateway, messages: Message[], headers: Record<string, string> = {}) {
+  return read(await post(served, { model: "fake", stream: true, tools: TOOLS, messages }, headers));
+}
+
+test("tools: a call ends the answer with tool_calls; its result, by id alone, goes on with the turn", async () => {
+  const served = await start();
+  const id = { "x-conversation": "tools" };
+  try {
+    const first = await ask(served, [user("use clock")], id);
+    expect(first.content).toBe("Let me check.");
+    expect(first.finish).toBe("tool_calls");
+    expect(first.calls).toEqual([{ id: expect.stringMatching(/^call_/), name: "clock", arguments: "{}" }]);
+    // the client cut older results from its history: the call's id is enough
+    const second = await ask(
+      served,
+      [user("use clock"), called(first.content, first.calls), result(first.calls[0].id, "5 pm")],
+      id,
+    );
+    expect([second.content, second.finish]).toEqual(["clock said: 5 pm", "stop"]);
+    // not streamed: the calls in the message
+    const whole = await post(served, { model: "fake", tools: TOOLS, messages: [user("use alarm")] });
+    const json = (await whole.json()) as {
+      choices: { message: { tool_calls: { function: { name: string } }[] }; finish_reason: string }[];
+    };
+    expect(json.choices[0].finish_reason).toBe("tool_calls");
+    expect(json.choices[0].message.tool_calls[0].function.name).toBe("alarm");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: two calls together go out together; a later one starts the next answer", async () => {
+  const served = await start();
+  const id = { "x-conversation": "two" };
+  try {
+    const both = await ask(served, [user("use2 clock alarm")], id);
+    expect(both.calls.map((call) => call.name)).toEqual(["clock", "alarm"]);
+    const done = await ask(
+      served,
+      [
+        user("use2 clock alarm"),
+        called(both.content, both.calls),
+        result(both.calls[0].id, "5 pm"),
+        result(both.calls[1].id, [
+          { type: "text", text: "set" },
+          { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
+        ]),
+      ],
+      id,
+    );
+    expect(done.content).toBe("clock said: 5 pm; alarm said: set\n[image]");
+
+    const id2 = { "x-conversation": "late" };
+    const first = await ask(served, [user("use2late clock alarm")], id2);
+    expect(first.calls.map((call) => call.name)).toEqual(["clock"]);
+    const history = [
+      user("use2late clock alarm"),
+      called(first.content, first.calls),
+      result(first.calls[0].id, "5 pm"),
+    ];
+    const next = await ask(served, history, id2);
+    expect([next.calls.map((call) => call.name), next.finish]).toEqual([["alarm"], "tool_calls"]);
+    const last = await ask(
+      served,
+      [...history, called(next.content, next.calls), result(next.calls[0].id, "set")],
+      id2,
+    );
+    expect(last.content).toBe("clock said: 5 pm; alarm said: set");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: a screenshot sent after a result is part of it; without an id the turn is found by its answer", async () => {
+  const served = await start();
+  try {
+    const first = await ask(served, [user("use clock")]);
+    const done = await ask(served, [
+      user("use clock"),
+      called(first.content, first.calls),
+      result(first.calls[0].id, "opened"),
+      user([
+        { type: "text", text: "The screen now:" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
+      ]),
+    ]);
+    expect(done.content).toBe("clock said: opened\nThe screen now:\n[image]");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: a call past its hold time is answered with an error, and its late result goes as text", async () => {
+  const served = await start({ holdMs: { default: 150 } });
+  const id = { "x-conversation": "slow-device" };
+  try {
+    const first = await ask(served, [user("use clock")], id);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const shown = JSON.parse(
+      (
+        await ask(
+          served,
+          [
+            user("use clock"),
+            called(first.content, first.calls),
+            result(first.calls[0].id, "5 pm"),
+            user("show"),
+          ],
+          id,
+        )
+      ).content,
+    );
+    expect(shown.prompt).toMatch(
+      /^\[The user's device answered your earlier call to clock after it had timed out .*: 5 pm\]\n\nshow$/,
+    );
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: Stop then a new message: the waiting call is answered, the turn ends, the message goes on", async () => {
+  const served = await start();
+  const id = { "x-conversation": "stop-tools" };
+  try {
+    const before = (await ask(served, [user("session")], id)).content;
+    const history = [user("session"), assistant(before), user("use clock")];
+    const first = await ask(served, history, id);
+    // the user tapped Stop on the confirm card (a result came), then wrote
+    const after = await ask(
+      served,
+      [
+        ...history,
+        called(first.content, first.calls),
+        result(first.calls[0].id, "cancelled by the user"),
+        user("session"),
+      ],
+      id,
+    );
+    expect(after.content).toBe(before);
+    // and without a result at all
+    const again = await ask(served, [user("again"), assistant("x"), user("use alarm")], {
+      "x-conversation": "stop-2",
+    });
+    const next = await ask(
+      served,
+      [user("again"), assistant("x"), user("use alarm"), called(again.content, again.calls), user("hello")],
+      { "x-conversation": "stop-2" },
+    );
+    expect(next.content).toBe("Hello");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: only the client's own tools are allowed; the tool server wants the session's token", async () => {
+  const served = await start();
+  try {
+    expect((await ask(served, [user("sneak")])).content).toBe("Bash=no");
+    // a tool the client didn't give: refused before it's called
+    expect((await ask(served, [user("use camera")])).content).toBe("Let me check.\n\ncamera refused");
+    const shown = JSON.parse((await ask(served, [user("show")])).content);
+    const [server] = shown.session.mcpServers as {
+      url: string;
+      headers: { name: string; value: string }[];
+    }[];
+    const headers = Object.fromEntries(server.headers.map((header) => [header.name, header.value]));
+    const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    const call = (key: string) =>
+      fetch(server.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: key },
+        body: JSON.stringify(list),
+      });
+    expect((await call("Bearer wrong")).status).toBe(401);
+    const tools = (await (await call(headers.authorization)).json()) as {
+      result: { tools: { name: string }[] };
+    };
+    expect(tools.result.tools.map((tool) => tool.name)).toEqual(["clock", "alarm"]);
+    // without tools: no tool server
+    expect(JSON.parse(await say(served, [user("show")])).session.mcpServers).toEqual([]);
+  } finally {
+    await served.close();
+  }
+});
+
+test("gateway: a one-shot (a chat's title) runs in a session closed after it", async () => {
+  const served = await start();
+  try {
+    // another chat keeps the agent (and its session numbers) going
+    await say(served, [user("hello")], { "x-conversation": "keep" });
+    const once = await say(served, [user("session")], { "x-one-shot": "1" });
+    const next = await say(served, [user("session"), assistant(once), user("session")]);
+    expect(next).not.toBe(once);
+  } finally {
+    await served.close();
+  }
+});
+
+test("gateway: a session's own instructions as the spec says (Codex: systemPrompt); a replay keeps its images", async () => {
+  const codexLike: AgentSpec = {
+    ...fake,
+    sessionInstructions: (text) => ({ systemPrompt: { mode: "append", content: [{ type: "text", text }] } }),
+  };
+  const served = await start({ agents: [codexLike] });
+  try {
+    const shown = JSON.parse(await say(served, [{ role: "system", content: "Be brief." }, user("show")]));
+    expect(shown.session.systemPrompt).toEqual({
+      mode: "append",
+      content: [{ type: "text", text: "Be brief." }],
+    });
+    expect(shown.session._meta.systemPrompt).toMatch(/assistant/);
+    const image = { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } };
+    const replayed = JSON.parse(
+      await say(served, [user([{ type: "text", text: "look" }, image]), assistant("A cat."), user("show")]),
+    );
+    expect(replayed.prompt).toContain("User: look [image 1]");
+    expect(replayed.blocks).toEqual(["text", "image"]);
+  } finally {
+    await served.close();
+  }
+});
+
+/** A fake `tailscale`: this machine at 127.0.0.2 (owned by user 1), and who the peer is. */
+function tailscale(peer: { User?: number; Tags?: string[] }): TailscaleRunner {
+  return async (args) => {
+    if (args[0] === "status")
+      return JSON.stringify({
+        BackendState: "Running",
+        Self: { DNSName: "pc.tail1.ts.net.", TailscaleIPs: ["127.0.0.2"], UserID: 1 },
+      });
+    if (args[0] === "whois") return JSON.stringify({ Node: peer });
+    throw new Error(`no ${args[0]}`);
+  };
+}
+
+function models(port: number, host: string): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.2", port, path: "/v1/models", headers: { host } }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => (text += chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("tailnet: the user's own devices are answered; someone else's, a tagged one, another Host refused", async () => {
+  const own = await start({ tailnet: tailscale({ User: 1 }) });
+  const other = await start({ tailnet: tailscale({ User: 2 }) });
+  const tagged = await start({ tailnet: tailscale({ User: 1, Tags: ["tag:server"] }) });
+  try {
+    expect(own.tailnet()).toEqual(["pc.tail1.ts.net", "127.0.0.2"]);
+    expect((await models(own.port, `pc:${own.port}`)).status).toBe(200);
+    expect((await models(own.port, `pc.tail1.ts.net:${own.port}`)).status).toBe(200);
+    expect((await models(own.port, `127.0.0.1:${own.port}`)).status).toBe(403);
+    expect((await models(other.port, `pc:${other.port}`)).status).toBe(403);
+    expect((await models(tagged.port, `pc:${tagged.port}`)).status).toBe(403);
+  } finally {
+    await Promise.all([own.close(), other.close(), tagged.close()]);
+  }
+});
+
+test("tailnet: without Tailscale, 127.0.0.1 only", async () => {
+  const served = await start({ tailnet: async () => JSON.stringify({ BackendState: "Stopped" }) });
+  try {
+    expect(served.tailnet()).toEqual([]);
+    expect(await say(served, [user("hello")])).toBe("Hello");
   } finally {
     await served.close();
   }

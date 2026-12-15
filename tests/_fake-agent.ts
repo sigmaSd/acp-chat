@@ -12,12 +12,19 @@
 //   "think"      thinks "Hmm", then answers "Done"
 //   "slow"       says nothing for 150 ms, then "slow"
 //   "busy"       takes 100 ms, then says how many answers ran at once at most in this process (busy=1)
+//   "use <tool> [<json>]"  says "Let me check.", asks permission for mcp__device__<tool>, calls it on the
+//                session's HTTP tool server and says what it answered (or that it was refused)
+//   "use2 <a> <b>"         calls two tools at once, then says both answers ("use2late": the second 300 ms later)
+//   "sneak"      asks permission for Bash, and says whether it got it
 //   anything else: echoes it
 // Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
 
+import { connect, type McpServer } from "../src/local-mcp.ts";
 import { RpcPeer } from "../src/rpc.ts";
 
 let lastSession: unknown = null;
+/** Each session's tool servers, as session/new or session/resume gave them. */
+const servers = new Map<string, McpServer[]>();
 let sessions = 0;
 const settings = new Map<string, Record<string, string>>();
 
@@ -83,12 +90,27 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
     if (method === "session/new") {
       lastSession = params;
       const sessionId = `s${++sessions}`;
+      // like Claude: its tool servers connected (and their tools listed) before the session is answered; one
+      // that fails then is left out of the session
+      const working: McpServer[] = [];
+      for (const server of (p.mcpServers ?? []) as McpServer[]) {
+        if (!("url" in server)) working.push(server);
+        else if (
+          await connect(server).then(
+            (client) => (client.close(), true),
+            () => false,
+          )
+        )
+          working.push(server);
+      }
+      servers.set(sessionId, working);
       settings.set(sessionId, { model: "mini", effort: "low", mode: "agent" });
       return { sessionId, configOptions: configOptions(sessionId) };
     }
     if (method === "session/resume") {
       // like a real agent after a restart: it has its own copy of the session, unless it lost it
       if (String(p.sessionId).startsWith("gone")) throw new Error(`no session ${p.sessionId}`);
+      servers.set(p.sessionId, p.mcpServers ?? []);
       if (!settings.has(p.sessionId))
         settings.set(p.sessionId, { model: "mini", effort: "low", mode: "agent" });
       return { configOptions: configOptions(p.sessionId) };
@@ -126,7 +148,47 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
       sessionId: p.sessionId,
       update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } },
     });
-  if (text.endsWith("session")) {
+  const use = /(?:^|\n)(use|use2|use2late) (\w+)(?: (.*))?$/.exec(text);
+  const ask = async (title: string) => {
+    const answer = await peer.request<{ outcome: { optionId?: string } }>("session/request_permission", {
+      sessionId: p.sessionId,
+      toolCall: { toolCallId: title, title },
+      options: [
+        { optionId: "yes", name: "Allow", kind: "allow_once" },
+        { optionId: "no", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    return answer.outcome.optionId === "yes";
+  };
+  const message = (messageId: string, chunk: string) =>
+    peer.notify("session/update", {
+      sessionId: p.sessionId,
+      update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text: chunk } },
+    });
+  if (use) {
+    message("m1", "Let me check.");
+    const server = servers.get(p.sessionId)?.[0];
+    if (!server) {
+      message("m2", "No tools.");
+      return { stopReason: "end_turn" };
+    }
+    const client = await connect(server);
+    const calls = use[1] === "use" ? [use[2]] : [use[2], use[3]];
+    const answers = await Promise.all(
+      calls.map(async (tool, index) => {
+        // use2late: the second call a moment after the first
+        if (use[1] === "use2late" && index === 1) await new Promise((resolve) => setTimeout(resolve, 300));
+        if (!(await ask(`mcp__device__${tool}`))) return `${tool} refused`;
+        const args = use[1] === "use" && use[3] ? JSON.parse(use[3]) : {};
+        const result = await client.call(tool, args);
+        return `${tool}${result.error ? " failed" : " said"}: ${result.text}`;
+      }),
+    );
+    client.close();
+    message("m2", answers.join("; "));
+  } else if (text.endsWith("sneak")) {
+    say(`Bash=${(await ask("Bash")) ? "yes" : "no"}`);
+  } else if (text.endsWith("session")) {
     say(p.sessionId);
   } else if (text.endsWith("think")) {
     peer.notify("session/update", {

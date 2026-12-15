@@ -78,6 +78,12 @@ export type AgentSpec = {
    * process; a failure only means fewer facts.
    */
   models?: () => Promise<Record<string, ModelFacts>>;
+  /**
+   * How a session with instructions of its own (SessionExtras.instructions) gets them, for an agent whose
+   * `prepare` puts them where a session can't change them (Codex: its config): params added to session/new and
+   * session/resume. Without it, `prepare` is asked again with the session's instructions.
+   */
+  sessionInstructions?: (instructions: string) => Record<string, unknown>;
   /** Environment, session options and where the instructions go, for a given setup. */
   prepare(setup: Setup): {
     env?: Record<string, string>;
@@ -114,10 +120,15 @@ export type Image = { mimeType: string; data: string };
  * instructions of its own instead of the setup's (a gateway's client sends its own system prompt). Codex takes
  * its instructions per process (CODEX_CONFIG), so its sessions keep the setup's.
  */
-export type SessionExtras = { headers?: Record<string, string>; instructions?: string };
+export type SessionExtras = {
+  headers?: Record<string, string>;
+  instructions?: string;
+  /** The session's tool servers instead of the setup's (a gateway's: the client's own tools). */
+  toolServers?: ToolServer[];
+};
 
-/** A tool call the agent wants permission for. */
-export type PermissionAsk = { title: string; kind?: string; rawInput?: unknown };
+/** A tool call the agent wants permission for, and in which session. */
+export type PermissionAsk = { title: string; kind?: string; rawInput?: unknown; sessionId?: string };
 
 /** Decides permission asks; the default allows only the setup's tool servers. */
 export type Policy = (ask: PermissionAsk) => boolean;
@@ -300,15 +311,17 @@ export class Agent {
 
   #sessionParams(extras: SessionExtras): Record<string, unknown> {
     const { setup, cwd } = this.#options;
+    const own = extras.instructions;
     const meta =
-      extras.instructions === undefined
+      own === undefined || this.spec.sessionInstructions
         ? this.#prepared.sessionMeta
-        : this.spec.prepare({ ...setup, instructions: extras.instructions }).sessionMeta;
+        : this.spec.prepare({ ...setup, instructions: own }).sessionMeta;
     const pairs = (record: Record<string, string> = {}) =>
       Object.entries(record).map(([name, value]) => ({ name, value }));
     return {
       cwd,
-      mcpServers: setup.toolServers.map((server) =>
+      ...(own !== undefined && this.spec.sessionInstructions ? this.spec.sessionInstructions(own) : {}),
+      mcpServers: (extras.toolServers ?? setup.toolServers).map((server) =>
         "url" in server
           ? {
               type: "http",
@@ -441,7 +454,7 @@ export class Agent {
       // asked without a name (Codex): the name it announced the call with
       const title =
         toolCall.title || (toolCall.toolCallId ? this.#titles.get(toolCall.toolCallId) : "") || "";
-      const ask = { title, kind: toolCall.kind, rawInput: toolCall.rawInput };
+      const ask = { title, kind: toolCall.kind, rawInput: toolCall.rawInput, sessionId };
       const allowed = this.#policy(ask);
       if (!allowed) this.#refusals.get(sessionId)?.(ask.title);
       const choice = options.find((option) => option.kind === (allowed ? "allow_once" : "reject_once"));
