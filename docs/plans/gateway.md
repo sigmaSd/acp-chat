@@ -184,10 +184,9 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   could carry ("Bonjour !"); opencode (big-pickle, a free model) calling the client's tool; the tailnet
   listener answering this computer by its tailnet name and address; Llama Chat desktop's own client code
   against the gateway (fake agent); Claude calling a tool the chat's second request brought.
-- **Running on its own:** `acp-gateway install` puts the adapters in ~/.local/share/acp-gateway/adapters (npm,
-  the tested versions, no release under 3 days old, no install scripts, without the agents' own copies) and,
-  on Linux, a systemd user service running `acp-gateway` with the same arguments and the shell's PATH, started
-  at login. `acp-gateway uninstall` takes both away. Checked with a stand-in systemctl.
+- **The adapters:** `acp-gateway adapters` puts them in ~/.local/share/acp-gateway/adapters (npm, the tested
+  versions, no release under 3 days old, no install scripts, without the agents' own copies), where the
+  gateway finds them without --root. It runs when started; no service (the user's choice, 2026-12-15).
 
 ## Still to do
 
@@ -196,6 +195,5 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
 - **By hand, on the phone:** Llama Chat on the phone with Claude over the tailnet, a reminder made through the
   phone's tool, a confirm card left for two minutes.
 - **Codex and opencode with a tool list that changes:** checked with Claude only.
-- **Started at boot** rather than login: `loginctl enable-linger`, the user's choice.
 - **Later:** ACP itself over a WebSocket, for clients that want the plan, permission prompts and each tool call
   as it happens.
