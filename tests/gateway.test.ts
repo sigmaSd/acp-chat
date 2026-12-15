@@ -808,6 +808,25 @@ test("tools: none sent, or [], means none: the agent is told, and a later call i
       ),
     );
     expect([rest.content, rest.finish]).toEqual(["clock said: 5 pm; alarm refused", "stop"]);
+    // the same with no tools field at all (OpenAI's API refuses an empty list)
+    const omitted = { "x-conversation": "last-round-omitted" };
+    const again = await ask(served, [user("use2late clock alarm")], omitted);
+    const end = await read(
+      await post(
+        served,
+        {
+          model: "fake",
+          stream: true,
+          messages: [
+            user("use2late clock alarm"),
+            called(again.content, again.calls),
+            result(again.calls[0].id, "6 pm"),
+          ],
+        },
+        omitted,
+      ),
+    );
+    expect([end.content, end.finish]).toEqual(["clock said: 6 pm; alarm refused", "stop"]);
   } finally {
     await served.close();
   }
