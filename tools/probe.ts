@@ -104,7 +104,7 @@ for (const id of ids) {
     failures++;
     console.log(`FAIL: ${(error as Error).message}`);
   } finally {
-    agent?.close();
+    await agent?.close();
     rmSync(work, { recursive: true, force: true });
   }
 }

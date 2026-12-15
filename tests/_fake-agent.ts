@@ -9,6 +9,7 @@
 //   "settings"   answers with the session's settings (model, effort, mode), as id=value
 //   "calls"      reports two tool calls, one as Claude sends them and one as Codex does
 //   "session"    answers with the session's id
+//   "pid"        answers with its process id
 //   "think"      thinks "Hmm", then answers "Done"
 //   "slow"       says nothing for 150 ms, then "slow"
 //   "busy"       takes 100 ms, then says how many answers ran at once at most in this process (busy=1)
@@ -20,6 +21,7 @@
 //                opens to it, like Claude) and the tools it lists now: changes=1 tools=a,b
 //   anything else: echoes it
 // Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
+// FAKE_HANG=<method> (initialize, session/new): that request is never answered.
 
 import { connect, type McpServer } from "../src/local-mcp.ts";
 import { RpcPeer } from "../src/rpc.ts";
@@ -100,6 +102,7 @@ let mostRunning = 0;
 const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
   request: async (method, params) => {
     const p = params as Record<string, any>;
+    if (process.env.FAKE_HANG === method) return new Promise(() => {});
     if (method === "initialize")
       return {
         protocolVersion: 1,
@@ -221,6 +224,8 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
     say(`Bash=${(await ask("Bash")) ? "yes" : "no"}`);
   } else if (text.endsWith("session")) {
     say(p.sessionId);
+  } else if (text.endsWith("pid")) {
+    say(`pid=${process.pid}`);
   } else if (text.endsWith("think")) {
     peer.notify("session/update", {
       sessionId: p.sessionId,

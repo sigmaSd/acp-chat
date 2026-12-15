@@ -390,10 +390,12 @@ chat app you already use, such as Llama Chat on your phone, can talk to them, wi
 ```sh
 npm install -g @sigmasd/acp-chat
 acp-gateway adapters   # once: the adapters for your own claude and codex (opencode speaks ACP itself)
-acp-gateway            # http://127.0.0.1:9932/v1, and http://<your-pc>:9932/v1 over Tailscale
+acp-gateway --tailnet  # http://127.0.0.1:9932/v1, and http://<your-pc>:9932/v1 over Tailscale
 ```
 
-In the chat app, add `http://<your-pc>:9932/v1` as a server, with no key.
+In the chat app, add `http://<your-pc>:9932/v1` as a server, with no key. Without `--tailnet` it answers this
+computer only. An app can run it itself: `gateway()`, with `installAdapters`, `gatewayAgents` and `agentStatus`
+from the package, and `POST /v1/conversations/<id>/cancel` to stop a chat's turn.
 
 It's for reaching **your own** agents from **your own** devices, not for getting an API out of a subscription.
 Claude's and ChatGPT's plans are for their holder's own use, so it answers only this computer and your own

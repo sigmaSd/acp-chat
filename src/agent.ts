@@ -140,6 +140,8 @@ export type StartOptions = {
   policy?: Policy;
   /** The agent's stderr, for debugging. */
   log?: (line: string) => void;
+  /** How long the agent may take to start and answer ACP's initialize (60 s): past it, it's stopped. */
+  startLimitMs?: number;
 };
 
 /** What the agent says it can do, as ACP's initialize gives it (the parts read here). */
@@ -260,21 +262,37 @@ export class Agent {
       peer.close(new Error(`${spec.label} stopped (${signal ?? `exit ${code}`})`)),
     );
 
-    const init = await Promise.race([
-      peer.request<{
-        protocolVersion: number;
-        agentInfo?: { name?: string; version?: string };
-        agentCapabilities?: AgentCapabilities;
-      }>("initialize", {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: "acp-chat", version: "0.1.0" },
-      }),
-      failed,
-    ]);
-    if (init.protocolVersion !== 1) {
-      child.kill();
-      throw new Error(`${spec.label} speaks ACP version ${init.protocolVersion}; this client speaks 1`);
+    const limit = options.startLimitMs ?? 60_000;
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`${spec.label} didn't start in ${Math.round(limit / 1000)} s`)),
+        limit,
+      );
+    });
+    let init: {
+      protocolVersion: number;
+      agentInfo?: { name?: string; version?: string };
+      agentCapabilities?: AgentCapabilities;
+    };
+    try {
+      init = await Promise.race([
+        peer.request<typeof init>("initialize", {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientInfo: { name: "acp-chat", version: "0.1.0" },
+        }),
+        failed,
+        late,
+      ]);
+      if (init.protocolVersion !== 1)
+        throw new Error(`${spec.label} speaks ACP version ${init.protocolVersion}; this client speaks 1`);
+    } catch (error) {
+      peer.close(error as Error);
+      await ended(child);
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
     const name = [init.agentInfo?.name, init.agentInfo?.version].filter(Boolean).join(" ") || spec.label;
     agent = new Agent(spec, options, prepared, name, child, peer, init.agentCapabilities ?? {});
@@ -401,10 +419,10 @@ export class Agent {
     return this.#process.exitCode === null && this.#process.signalCode === null;
   }
 
-  /** Stops the agent process. */
-  close(): void {
+  /** Stops the agent process; resolves once it has exited (killed outright if it takes over 5 s). */
+  close(): Promise<void> {
     this.#peer.close(new Error("closed"));
-    this.#process.kill();
+    return ended(this.#process);
   }
 
   /** @internal */
@@ -695,4 +713,19 @@ function toolOutput(raw: unknown): string | undefined {
     if (record.result) return toolOutput(record.result.content);
   }
   return undefined;
+}
+
+/** Stops a process (SIGTERM, then SIGKILL after `graceMs`) and resolves once it has exited. */
+function ended(child: ChildProcess, graceMs = 5000): Promise<void> {
+  // never started (not installed), or gone already
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.kill();
+  });
 }

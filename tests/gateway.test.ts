@@ -3,6 +3,7 @@
 // one turn at a time per agent, Stop, keep-alives, the turn limit, idle sessions resumed from the state file,
 // and what it refuses.
 
+import { spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ const missing: AgentSpec = { ...fake, id: "missing", label: "Missing", command: 
 type Message = { role: string; content: unknown; tool_call_id?: string; tool_calls?: unknown[] };
 
 function start(options: Partial<GatewayOptions> = {}): Promise<Gateway> {
-  return gateway({ agents: [fake, missing], cwd, port: 0, tailnet: false, ...options });
+  return gateway({ agents: [fake, missing], cwd, port: 0, ...options });
 }
 
 function post(
@@ -736,7 +737,7 @@ test("tailnet: the user's own devices are answered; someone else's, a tagged one
   const other = await start({ tailnet: tailscale({ User: 2 }) });
   const tagged = await start({ tailnet: tailscale({ User: 1, Tags: ["tag:server"] }) });
   try {
-    expect(own.tailnet()).toEqual(["pc.tail1.ts.net", "127.0.0.2"]);
+    expect(own.tailnet()).toEqual({ on: true, addresses: ["pc.tail1.ts.net", "127.0.0.2"] });
     expect((await models(own.port, `pc:${own.port}`)).status).toBe(200);
     expect((await models(own.port, `pc.tail1.ts.net:${own.port}`)).status).toBe(200);
     expect((await models(own.port, `127.0.0.1:${own.port}`)).status).toBe(403);
@@ -750,7 +751,148 @@ test("tailnet: the user's own devices are answered; someone else's, a tagged one
 test("tailnet: without Tailscale, 127.0.0.1 only", async () => {
   const served = await start({ tailnet: async () => JSON.stringify({ BackendState: "Stopped" }) });
   try {
-    expect(served.tailnet()).toEqual([]);
+    expect(served.tailnet()).toMatchObject({ on: true, addresses: [], error: expect.any(String) });
+    expect(await say(served, [user("hello")])).toBe("Hello");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: a turn waiting for the client's tools lets the agent's other chats go first (a sub-chat)", async () => {
+  const served = await start();
+  const parent = { "x-conversation": "parent" };
+  try {
+    const first = await ask(served, [user("use clock")], parent);
+    expect(first.finish).toBe("tool_calls");
+    // the tool runs a chat of its own on the same agent: it isn't stuck behind its parent
+    const child = await say(served, [user("hello")], { "x-conversation": "child" });
+    expect(child).toBe("Hello");
+    const second = await ask(
+      served,
+      [user("use clock"), called(first.content, first.calls), result(first.calls[0].id, child)],
+      parent,
+    );
+    expect([second.content, second.finish]).toEqual(["clock said: Hello", "stop"]);
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: none sent, or [], means none: the agent is told, and a later call in the turn is refused", async () => {
+  const served = await start();
+  const id = { "x-conversation": "no-tools" };
+  try {
+    const before = (await ask(served, [user("changes")], id)).content;
+    expect(before).toBe("changes=0 tools=clock,alarm");
+    const history = [user("changes"), assistant(before), user("changes")];
+    const without = await post(served, { model: "fake", stream: true, messages: history }, id);
+    expect((await read(without)).content).toBe("changes=1 tools=");
+    // mid-turn: the results come with tools: [] (a client's last round), so the second call is refused
+    const late = { "x-conversation": "last-round" };
+    const first = await ask(served, [user("use2late clock alarm")], late);
+    expect(first.calls.map((call) => call.name)).toEqual(["clock"]);
+    const rest = await read(
+      await post(
+        served,
+        {
+          model: "fake",
+          stream: true,
+          tools: [],
+          messages: [
+            user("use2late clock alarm"),
+            called(first.content, first.calls),
+            result(first.calls[0].id, "5 pm"),
+          ],
+        },
+        late,
+      ),
+    );
+    expect([rest.content, rest.finish]).toEqual(["clock said: 5 pm; alarm refused", "stop"]);
+  } finally {
+    await served.close();
+  }
+});
+
+function cancel(served: Gateway, id: string): Promise<{ cancelled: boolean }> {
+  return fetch(`http://127.0.0.1:${served.port}/v1/conversations/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+  }).then((response) => response.json() as Promise<{ cancelled: boolean }>);
+}
+
+test("gateway: cancel stops a conversation's turn waiting for tools at once; the chat goes on in its session", async () => {
+  const served = await start();
+  const id = { "x-conversation": "cancel/me" };
+  try {
+    const session = (await ask(served, [user("session")], id)).content;
+    const history = [user("session"), assistant(session), user("use clock")];
+    const first = await ask(served, history, id);
+    expect(first.finish).toBe("tool_calls");
+    const began = Date.now();
+    expect(await cancel(served, "cancel/me")).toEqual({ cancelled: true });
+    expect(Date.now() - began).toBeLessThan(2000);
+    expect(await cancel(served, "cancel/me")).toEqual({ cancelled: false });
+    expect(await cancel(served, "unknown")).toEqual({ cancelled: false });
+    // the client keeps the stopped answer as it showed it, and the chat goes on in the same session
+    const next = await ask(served, [...history, assistant(first.content), user("session")], id);
+    expect(next.content).toBe(session);
+  } finally {
+    await served.close();
+  }
+});
+
+const lifecycle = new URL("./_lifecycle.ts", import.meta.url).pathname;
+/** tests/_lifecycle.ts in a process of its own: it must end by itself, nothing left to keep it alive. */
+function alone(mode: string): { status: number | null; output: string } {
+  const run = spawnSync(process.execPath, [lifecycle, mode, fakeAgent], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+}
+
+test("lifecycle: started and closed again and again on one port, nothing is left listening or running", () => {
+  const run = alone("cycles");
+  expect(run.output).toContain("3 rounds, each agent gone after close");
+  expect(run.status).toBe(0);
+});
+
+test("lifecycle: a port taken fails the start with nothing left listening", () => {
+  const run = alone("taken");
+  expect(run.output).toContain("EADDRINUSE");
+  expect(run.status).toBe(0);
+});
+
+test("lifecycle: an agent that doesn't start, or doesn't open a session, in time fails the answer", async () => {
+  const hanging = (method: string): AgentSpec => ({
+    ...fake,
+    prepare: (setup) => ({ ...fake.prepare(setup), env: { FAKE_HANG: method } }),
+  });
+  const served = await start({ agents: [hanging("initialize")], startLimitMs: 300 });
+  try {
+    await expect(say(served, [user("hello")])).rejects.toThrow(/didn't start in/);
+  } finally {
+    await served.close();
+  }
+  const opening = await start({ agents: [hanging("session/new")], openLimitMs: 300 });
+  try {
+    await expect(say(opening, [user("hello")])).rejects.toThrow(/didn't open a session in/);
+  } finally {
+    await opening.close();
+  }
+});
+
+test("tailnet: off by default, turned on and off while the gateway runs", async () => {
+  const served = await start({ tailnet: undefined });
+  try {
+    expect(served.tailnet()).toEqual({ on: false, addresses: [] });
+    expect(await served.setTailnet(tailscale({ User: 1 }))).toEqual({
+      on: true,
+      addresses: ["pc.tail1.ts.net", "127.0.0.2"],
+    });
+    expect((await models(served.port, `pc:${served.port}`)).status).toBe(200);
+    expect(await served.setTailnet(false)).toEqual({ on: false, addresses: [] });
+    await expect(models(served.port, `pc:${served.port}`)).rejects.toThrow(/ECONNREFUSED/);
+    // the agents went on meanwhile
     expect(await say(served, [user("hello")])).toBe("Hello");
   } finally {
     await served.close();

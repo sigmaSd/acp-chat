@@ -1,34 +1,33 @@
 #!/usr/bin/env node
 // acp-gateway: the agents on this computer as an OpenAI-style server on port 9932 (src/gateway.ts), for the
-// user's own chat clients (Llama Chat: Settings → server http://127.0.0.1:9932/v1), here and, over Tailscale,
-// on the user's own devices (http://<this computer's name>:9932/v1).
+// user's own chat clients (Llama Chat: Settings → server http://127.0.0.1:9932/v1), here and, with --tailnet,
+// over Tailscale on the user's own devices (http://<this computer's name>:9932/v1).
 //
-//   acp-gateway [--port 9932] [--root <folder>] [--no-tailnet] [claude] [codex] [opencode]
+//   acp-gateway [--port 9932] [--root <folder>] [--tailnet] [claude] [codex] [opencode]
 //   acp-gateway adapters    gets (or updates) the adapters for your own claude and codex
 //
-// --no-tailnet: this computer only. --root: a folder whose node_modules/.bin holds the adapters
-// (claude-agent-acp, codex-acp), as tools/probe.ts takes it; without it, the ones `acp-gateway adapters` put in
-// ~/.local/share/acp-gateway/adapters (src/gateway-adapters.ts), then PATH and where installers put programs.
-// Agents named: only those (all found, by default). Its state (each conversation's session, the agents' models)
-// and the agents' empty working folder are in $XDG_STATE_HOME/acp-gateway (~/.local/state/acp-gateway).
+// --tailnet: your own devices too, over Tailscale (this computer only without it). --root: a folder whose
+// node_modules/.bin holds the adapters (claude-agent-acp, codex-acp), as tools/probe.ts takes it; without it,
+// the ones `acp-gateway adapters` put in ~/.local/share/acp-gateway/adapters (src/gateway-adapters.ts), then
+// PATH and where installers put programs. Agents named: only those (all found, by default). Its state (each
+// conversation's session, the agents' models) and the agents' empty working folder are in
+// $XDG_STATE_HOME/acp-gateway (~/.local/state/acp-gateway).
 
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { claude, codex, opencode, type AgentOptions } from "./agents.ts";
-import type { AgentSpec } from "./agent.ts";
+import { join, resolve } from "node:path";
 import { gateway } from "./gateway.ts";
-import { adaptersFolder, installAdapters } from "./gateway-adapters.ts";
+import { agentStatus, gatewayAgents, installAdapters } from "./gateway-adapters.ts";
 
 /** The agents it serves. */
-const SERVED: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };
+const SERVED = ["claude", "codex", "opencode"];
 const LATER: Record<string, string> = {
   local: "local models aren't served here: reach llamatop's own gateway (port 9931) instead",
 };
 
 function usage(message: string): never {
   console.error(
-    `${message}\nusage: acp-gateway [--port 9932] [--root <folder>] [--no-tailnet] [claude] [codex] [opencode]\n       acp-gateway adapters`,
+    `${message}\nusage: acp-gateway [--port 9932] [--root <folder>] [--tailnet] [claude] [codex] [opencode]\n       acp-gateway adapters`,
   );
   process.exit(2);
 }
@@ -37,7 +36,7 @@ const args = process.argv.slice(2);
 if (args[0] === "adapters") {
   if (args.length > 1) usage("adapters: no options");
   try {
-    installAdapters((line) => console.log(`acp-gateway: ${line}`));
+    await installAdapters({ onProgress: (line) => console.log(`acp-gateway: ${line}`) });
   } catch (error) {
     console.error(`acp-gateway adapters: ${(error as Error).message}`);
     process.exit(1);
@@ -47,7 +46,7 @@ if (args[0] === "adapters") {
 
 let port = 9932;
 let root: string | undefined;
-let tailnet = true;
+let tailnet = false;
 const names: string[] = [];
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -57,11 +56,11 @@ for (let i = 0; i < args.length; i++) {
   } else if (arg === "--root") {
     root = args[++i];
     if (!root) usage("--root: a folder");
-  } else if (arg === "--no-tailnet") tailnet = false;
+  } else if (arg === "--tailnet") tailnet = true;
   else if (arg === "--help" || arg === "-h") usage("The agents on this computer as an OpenAI-style server.");
   else if (LATER[arg]) usage(LATER[arg]);
-  else if (SERVED[arg]) names.push(arg);
-  else usage(`no agent "${arg}" (served: ${Object.keys(SERVED).join(", ")})`);
+  else if (SERVED.includes(arg)) names.push(arg);
+  else usage(`no agent "${arg}" (served: ${SERVED.join(", ")})`);
 }
 
 const state =
@@ -73,15 +72,18 @@ const state =
 const cwd = join(state, "work");
 mkdirSync(cwd, { recursive: true });
 
-const agents = (names.length > 0 ? names : Object.keys(SERVED)).map((name) =>
-  SERVED[name]({ root: root ?? adaptersFolder() }),
-);
-for (const spec of agents) {
-  // findBin gives back the bare name when it found nothing
+const where = root ? { root: resolve(root) } : {};
+const wanted = (id: string) => names.length === 0 || names.includes(id);
+const agents = gatewayAgents(where).filter((spec) => wanted(spec.id));
+for (const status of agentStatus(where).filter((candidate) => wanted(candidate.id))) {
+  const missing = [
+    status.program ? "" : `its program (${status.install})`,
+    status.adapter || status.id === "opencode" ? "" : "its adapter (acp-gateway adapters)",
+  ].filter(Boolean);
   console.log(
-    isAbsolute(spec.command)
-      ? `${spec.label}: ${spec.command}`
-      : `${spec.label}: not installed (${spec.install}${spec.id === "opencode" ? "" : "; its adapter: acp-gateway adapters"})`,
+    status.available
+      ? `${status.label}: ${status.program}${status.adapter ? ` through ${status.adapter.path}` : ""}`
+      : `${status.label}: not installed: ${missing.join(", ") || "not found"}`,
   );
 }
 
@@ -90,7 +92,7 @@ const served = await gateway({
   agents,
   cwd,
   port,
-  ...(tailnet ? {} : { tailnet: false as const }),
+  tailnet,
   state: join(state, "state.json"),
   log: (line) => console.error(`${stamp()} ${line}`),
 }).catch((error: Error) => {
@@ -98,13 +100,13 @@ const served = await gateway({
   process.exit(1);
 });
 console.log(`acp-gateway: http://127.0.0.1:${served.port}/v1`);
-const own = served.tailnet();
+const shared = served.tailnet();
 console.log(
-  own.length > 0
-    ? `and for your own devices over Tailscale: http://${own[0]}:${served.port}/v1`
+  shared.addresses.length > 0
+    ? `and for your own devices over Tailscale: http://${shared.addresses[0]}:${served.port}/v1`
     : tailnet
-      ? "not on the tailnet yet (Tailscale not running?): this computer only, tried again every minute"
-      : "this computer only (--no-tailnet)",
+      ? `not on the tailnet yet (${shared.error ?? "Tailscale not running?"}): this computer only, tried again every minute`
+      : "this computer only (--tailnet for your own devices too)",
 );
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

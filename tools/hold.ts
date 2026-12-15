@@ -107,7 +107,7 @@ async function measure(id: string): Promise<string> {
       }
     }
   } finally {
-    agent.close();
+    await agent.close();
     server.close();
     rmSync(work, { recursive: true, force: true });
   }

@@ -148,8 +148,9 @@ it happens.
 tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client's tools over MCP) and a fake
 `tailscale`. All of the plan above, with these choices:
 
-- **Listeners:** 127.0.0.1, and this computer's tailnet addresses on the same port when Tailscale runs (tried
-  again every minute until it does; `--no-tailnet` for this computer only). The tailnet listener checks the
+- **Listeners:** 127.0.0.1, and, once the user turns it on (`tailnet: true`, `--tailnet`, `setTailnet()` while
+  it runs), this computer's tailnet addresses on the same port when Tailscale runs (tried again every minute
+  until it does). The tailnet listener checks the
   peer first (`tailscale whois`: same user, untagged), then Host (its names and addresses) and Origin, as the
   loopback one does. Chat bodies JSON only.
 - **The client's tools:** an MCP endpoint per session on another 127.0.0.1 port, `/mcp/<key>` with a bearer
@@ -159,7 +160,13 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   `Agent`), and opencode, which allows tools per process, gets `device_*`. A request with other tools than
   the session has tells the agent (`notifications/tools/list_changed` on the GET stream it opens), and the
   next prompt waits up to 2 s for it to list them again: Claude takes the tools a turn has when it starts. A
-  session opened without tools keeps none (Llama Chat sends them from the first message).
+  session opened without tools keeps none (Llama Chat sends them from the first message). No `tools`, or
+  `[]`, means none, as with OpenAI: a chat's last tool round sends `[]`, and the agent's further calls in that
+  turn are refused.
+- **One turn at a time per agent**, through a line per agent. A turn whose answer ended with `tool_calls`
+  gives its place up while it waits, and takes it again for the results (or a call's timeout): Llama Chat's
+  `agent` tool runs a chat on the same agent from inside a turn, which would otherwise wait for its parent
+  until the hold ran out.
 - **Holding a call**, as `node tools/hold.ts` measured each agent's own wait for an MCP tool (2026-12-15,
   claude-agent-acp 0.113.0, codex-acp 2.12.1, opencode): Claude 60 s, raised to 6 minutes by the gateway
   (`MCP_TOOL_TIMEOUT`, which reaches Claude Code through its adapter: 90 s gave 90 s), so held 5 minutes;
@@ -177,8 +184,17 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   checks it with `codex debug prompt-input`, nothing sent to a model.
 - **Replays** carry the last 8 images of the chat, marked `[image n]` in the text.
 - **Stop:** a response that goes away mid-answer stops the turn (held calls answered "The user stopped this.",
-  session/cancel); one that ended with `tool_calls` doesn't. A request that edits a chat with an id while its
-  turn waits for results stops that turn first.
+  session/cancel); one that ended with `tool_calls` doesn't: `POST /v1/conversations/<id>/cancel` (or
+  `gateway.cancel(id)`) does, at once, and resolves when the turn is over. A request that edits a chat with an
+  id while its turn waits for results stops that turn first.
+- **Lifecycle:** the start is all or nothing (a port taken leaves nothing listening); an agent gets 60 s to
+  start (`initialize`) and a session 2 minutes to open; `close()` resolves once the listeners are closed and
+  the agents' processes have exited (killed after 5 s).
+- **Inside an app** (Llama Chat desktop, in an Electron utility process): `installAdapters({onProgress})`,
+  `adapters()` (installed versions), `gatewayAgents({node, programs})` (the adapters' scripts run on the given
+  Node, Electron's executable as Node by default, so no Node on PATH), `agentStatus()`, and
+  `gateway.tailnet()` / `setTailnet()` to share with the user's devices or stop without a restart. The
+  adapters' versions are exact (claude-agent-acp 0.113.0, codex-acp 2.12.1).
 - **Checked by hand (2026-12-15):** Claude with a client tool (the call out as `tool_calls`, the result back
   by id, "It's 17:42 (5:42 PM) on your phone"); Codex with a system message only per-session instructions
   could carry ("Bonjour !"); opencode (big-pickle, a free model) calling the client's tool; the tailnet
@@ -186,7 +202,10 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   against the gateway (fake agent); Claude calling a tool the chat's second request brought.
 - **The adapters:** `acp-gateway adapters` puts them in ~/.local/share/acp-gateway/adapters (npm, the tested
   versions, no release under 3 days old, no install scripts, without the agents' own copies), where the
-  gateway finds them without --root. It runs when started; no service (the user's choice, 2026-12-15).
+  gateway finds them without --root. It runs when started; no service (the user's choice, 2026-12-15). npm
+  runs from its own script on the given Node.
+- **Reviewed** by GPT-6.3 Astra (2026-12-15): tailnet opt-in, exact adapter versions, `[]` for no tools, the
+  sub-chat deadlock, explicit cancel and the lifecycle came from it.
 
 ## Still to do
 

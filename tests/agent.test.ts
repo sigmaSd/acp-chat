@@ -42,7 +42,7 @@ test("chat: an answer streams as text chunks and ends with the stop reason", asy
     const again = await collect(session.prompt("second"));
     expect(again[0]).toEqual({ type: "text", text: "second" });
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -57,7 +57,7 @@ test("policy: the app's tool is allowed, anything else is refused and reported",
       "Bash",
     ]);
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -79,7 +79,7 @@ test("cancel: a running answer stops with stopReason cancelled", async () => {
     setTimeout(() => session.cancel(), 50);
     expect(await events).toEqual([{ type: "end", stopReason: "cancelled" }]);
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -125,7 +125,7 @@ test("setup: tool servers, session options, environment and prompt instructions 
     const second = JSON.parse(((await collect(session.prompt("show")))[0] as { text: string }).text);
     expect(second.prompt).toBe("show");
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -213,7 +213,7 @@ test("settings: a session lists the agent's settings, applies the spec's own, an
       text: "model=large effort=low mode=read-only",
     });
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -253,8 +253,8 @@ test("models: the agent's catalogue marks which models are free; a failing one o
     // read again with the next session (here it fails again: still no facts, no error)
     expect((await failing.newSession()).options[0]!.values[1]!.free).toBeUndefined();
   } finally {
-    told.close();
-    failing.close();
+    await told.close();
+    await failing.close();
   }
 });
 
@@ -277,7 +277,7 @@ test("models: a catalogue that failed once is read again with the next session",
     await agent.newSession();
     expect(calls).toBe(2); // kept once read
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -301,7 +301,7 @@ test("tools: a call's arguments and answer come through, however the agent sends
       { type: "tool", id: "x1", title: "", status: "completed", output: "1" },
     ]);
   } finally {
-    agent.close();
+    await agent.close();
   }
 });
 
@@ -341,6 +341,6 @@ test("policy: a permission asked without a name goes by the name its call was an
     const events = await collect((await agent.newSession()).prompt("untitled"));
     expect(events).toContainEqual({ type: "text", text: "untitled=yes" });
   } finally {
-    agent.close();
+    await agent.close();
   }
 });

@@ -6,7 +6,8 @@
 //
 // The app's tools are served by a script of its own (see ./tools, `serveTools`). For a chat in a page,
 // `chatServer` gives the HTTP routes and ./element the <acp-chat> panel that talks to them. `gateway` serves
-// the agents to the user's own chat clients as an OpenAI-style API (the acp-gateway command).
+// the agents to the user's own chat clients as an OpenAI-style API (the acp-gateway command, or inside an app:
+// `installAdapters`, `gatewayAgents` and `agentStatus` give it its agents).
 
 export { Agent, Session, toolsOnly } from "./agent.ts";
 export type {
@@ -39,7 +40,18 @@ export type { AgentOptions, Where } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";
 export { gateway, GatewayError } from "./gateway.ts";
-export type { Gateway, GatewayOptions } from "./gateway.ts";
+export type { Gateway, GatewayOptions, TailnetStatus } from "./gateway.ts";
+export {
+  ADAPTERS,
+  adapters,
+  adaptersFolder,
+  agentStatus,
+  gatewayAgents,
+  gatewayHome,
+  installAdapters,
+} from "./gateway-adapters.ts";
+export type { AdapterInfo, AgentStatus, GatewayAgentsOptions, InstallOptions } from "./gateway-adapters.ts";
+export type { TailscaleRunner } from "./tailnet.ts";
 export { AnswerRecord, ChatStore, inOrder, replay, summary } from "./store.ts";
 export type {
   About,

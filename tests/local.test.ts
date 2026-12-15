@@ -98,7 +98,7 @@ test("local: an answer streams, thinking first; the prompt is the app's instruct
     expect(messages(fake.requests[1]!)[0]).toEqual(messages(body!)[0]);
     expect(fake.requests[1]!.tools).toEqual(body!.tools);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -197,7 +197,7 @@ test("local: tools: calls run (stdio and HTTP, the chat's header passed on) and 
     // the HTTP server's session id, kept after initialize
     expect(tools.sessions.slice(1).every((id) => id === "s-1")).toBe(true);
   } finally {
-    agent.close();
+    await agent.close();
     tools.close();
     await fake.close();
   }
@@ -231,7 +231,7 @@ test("local: a broken call (not JSON, no such tool, a tool that fails) gets its 
     expect(results[1]!.content).toMatch(/no tool named "kit_nope"; the tools are: kit_echo, kit_fail/);
     expect(results[2]!.content).toMatch(/it broke/);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -259,7 +259,7 @@ test("local: a call the app's policy refuses isn't run, and the model is told", 
       content: "Error: the app didn't allow this call.",
     });
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -284,7 +284,7 @@ test("local: Stop ends the answer as cancelled; what was said stays in the chat"
       { role: "user", content: "again" },
     ]);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -307,7 +307,7 @@ test("local: the oldest turns are left out before the context is full, the instr
     const trimmed = firsts.findIndex((first) => first !== "q1");
     expect(firsts[trimmed + 1]).toBe(firsts[trimmed]);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -336,7 +336,7 @@ test("local: a server that says the prompt is too big names its context; trimmed
     expect(fake.requests).toHaveLength(4);
     expect(String(messages(fake.requests[3]!)[1]!.content)).not.toMatch(/^q1/);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -362,7 +362,7 @@ test("local: images go to a model that reads them; another is told there was one
           : "what's this?\n\n[1 image attached, which this model can't see]",
       );
     } finally {
-      agent.close();
+      await agent.close();
       await fake.close();
     }
   }
@@ -403,7 +403,7 @@ test("local: thinking: an effort setting where the template has one, sent as the
     expect(await sent("xhigh")).toEqual({ reasoning_effort: "xhigh" });
     await expect(session.setOption("effort", "max")).rejects.toThrow();
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });
@@ -434,7 +434,7 @@ test("local: no server running: no model offered, and asking says so", async () 
     expect(session.options).toEqual([]);
     await expect(collect(session.prompt("hi"))).rejects.toThrow(/No model server is running/);
   } finally {
-    agent.close();
+    await agent.close();
     await fake.close();
   }
 });

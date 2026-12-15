@@ -8,6 +8,7 @@
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
 //                                calls to the client's tools as `tool_calls`
+//   POST /v1/conversations/<id>/cancel   stops the turn of the conversation with that x-conversation id
 //   GET  /health
 //
 // Sessions. A chat request carries the whole conversation; an agent keeps its own. So each request is matched
@@ -29,16 +30,20 @@
 // answered as stopped, the turn cancelled, then the message sent.
 //
 // The providers' terms (the plan's section of that name): this serves the person signed in on this computer,
-// from their own devices, through the unmodified agents signed in by their own flows. So: 127.0.0.1, and this
-// computer's tailnet addresses for the user's own untagged devices only (`tailscale whois`); no key that could
-// be handed on, no LAN, no internet. One turn at a time per agent (a second request waits its turn), no
-// retries, and no credential read, stored or passed on (an Authorization header is ignored). A request whose
-// Host isn't the address it came to, or that carries an Origin (a web page), is refused, and bodies are JSON
-// only, as llamatop's gateway does.
+// from their own devices, through the unmodified agents signed in by their own flows. So: 127.0.0.1, and, when
+// the user turns it on (`tailnet`), this computer's tailnet addresses for the user's own untagged devices only
+// (`tailscale whois`); no key that could be handed on, no LAN, no internet. One turn at a time per agent (a
+// second request waits its turn; a turn waiting for the client's tools gives its place up meanwhile, and takes
+// it again for the results, so a chat the tool runs on the same agent isn't stuck behind it), no retries, and
+// no credential read, stored or passed on (an Authorization header is ignored). A request whose Host isn't the
+// address it came to, or that carries an Origin (a web page), is refused, and bodies are JSON only, as
+// llamatop's gateway does.
 //
 // Stop: a client that goes away mid-answer (Stop, a dropped connection) cancels the turn (session/cancel); the
-// session goes on with the next message. While an answer waits its turn, starts its agent or thinks without
-// output, a comment every 15 s keeps the client's read timeout from firing. A turn past `turnLimitMs` is stopped.
+// session goes on with the next message. A turn that ended its answer with tool calls has no response to drop:
+// `POST /v1/conversations/<id>/cancel` stops it (and so does the conversation's next request that isn't its
+// tool results). While an answer waits its turn, starts its agent or thinks without output, a comment every
+// 15 s keeps the client's read timeout from firing. A turn past `turnLimitMs` is stopped.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -63,10 +68,11 @@ export type GatewayOptions = {
   /** The port, on 127.0.0.1 and the tailnet addresses: 9932 by default; 0 for any free one. */
   port?: number;
   /**
-   * The user's own devices over Tailscale: how to run the `tailscale` command (tests pass a fake), or false for
-   * 127.0.0.1 only. Without Tailscale running, it's tried again every minute.
+   * The user's own devices over Tailscale, off by default (127.0.0.1 only): true to listen there too, or how to
+   * run the `tailscale` command (tests pass a fake). Without Tailscale running, it's tried again every minute.
+   * `setTailnet` turns it on and off later.
    */
-  tailnet?: TailscaleRunner | false;
+  tailnet?: TailscaleRunner | boolean;
   /** A JSON file for what outlives the process: each conversation id's session, each agent's models. */
   state?: string;
   /** The agents' stderr, and what the gateway does. */
@@ -85,15 +91,39 @@ export type GatewayOptions = {
    * its MCP_TOOL_TIMEOUT; opencode over 6 minutes), else 5 minutes. `default` for any agent.
    */
   holdMs?: Record<string, number>;
+  /** How long an agent may take to start (ACP's initialize): 60 s. */
+  startLimitMs?: number;
+  /** How long opening a session may take (session/new, session/resume): 2 minutes. */
+  openLimitMs?: number;
 };
 
 export type Gateway = {
   /** The port it listens on (the one asked for, or the one given for 0). */
   port: number;
-  /** Where the tailnet listener is, once it is: this computer's tailnet name and addresses. */
-  tailnet(): string[];
-  /** Stops listening, ends the turns under way and stops the agents. */
+  /** Whether it's shared with the user's own devices over Tailscale, and where. */
+  tailnet(): TailnetStatus;
+  /**
+   * Shares it with the user's own devices over Tailscale (true, or how to run `tailscale`), or stops (false):
+   * the tailnet listeners only, the agents and their sessions go on. Resolves once it's listening there, or
+   * has failed (then it's tried again every minute, `error` saying why).
+   */
+  setTailnet(on: boolean | TailscaleRunner): Promise<TailnetStatus>;
+  /**
+   * Stops the turn of the conversation with this id (x-conversation): its waiting tool calls are answered as
+   * stopped and the agent cancels. Resolves once the turn is over: true, or false when it had none running.
+   */
+  cancel(conversation: string): Promise<boolean>;
+  /** Stops listening, ends the turns under way and stops the agents; resolves once their processes are gone. */
   close(): Promise<void>;
+};
+
+export type TailnetStatus = {
+  /** Sharing is on (it may not be listening yet). */
+  on: boolean;
+  /** Listening there: this computer's tailnet name, then its addresses; empty while not. */
+  addresses: string[];
+  /** On but not listening: why (Tailscale not running…); it's tried again every minute. */
+  error?: string;
 };
 
 const PORT = 9932;
@@ -104,6 +134,8 @@ const BODY_LIMIT = 64 << 20;
 const STOP_WAIT_MS = 15_000;
 /** Calls the agent makes this close together go out in one response. */
 const BATCH_MS = 100;
+/** How long opening a session may take, by default. */
+const OPEN_LIMIT_MS = 2 * 60_000;
 /** How long a prompt waits for the agent to list the client's tools again, told they changed. */
 const RELIST_WAIT_MS = 2000;
 const HOLD_MS: Record<string, number> = { default: 5 * 60_000, codex: 290_000 };
@@ -164,8 +196,8 @@ type Parsed = {
   prior: Message[];
   /** What's new: the messages after it (tool results, the user's next message). */
   input: Message[];
-  /** The client's tools (OpenAI's functions), when it sent some. */
-  tools: Tool[] | null;
+  /** The client's tools (OpenAI's functions): none when it sent none, or `[]`. */
+  tools: Tool[];
 };
 
 type Tool = { name: string; description: string; parameters: Record<string, unknown> };
@@ -205,6 +237,13 @@ type Turn = {
   finished: Promise<void>;
   /** Starts the countdown after which a turn that doesn't stop is given up. */
   giveUp: () => void;
+  /** Frees its agent's line: set while the turn has its place, null while it waits for the client's tools. */
+  hold: (() => void) | null;
+  /** Taking its place in the line again (for tool results, or a call's timeout). */
+  resuming: Promise<void> | null;
+  /** Resolves when the turn is stopped. */
+  stopped: Promise<void>;
+  markStopped: () => void;
 };
 
 type Conversation = {
@@ -240,7 +279,7 @@ type Conversation = {
 type Runner = {
   agent: Promise<Agent> | null;
   /** The turns, one after the other: each waits for the one before. */
-  line: Promise<void>;
+  line: Line;
   /** Requests in line or turns running. */
   waiting: number;
   /** Sessions being closed: the agent stops after them. */
@@ -264,6 +303,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const turnLimitMs = options.turnLimitMs ?? 30 * 60_000;
   const maxSessions = options.maxSessions ?? 20;
   const holds = { ...HOLD_MS, ...options.holdMs };
+  const openLimitMs = options.openLimitMs ?? OPEN_LIMIT_MS;
   // findBin gives back the bare name when it found nothing
   const installed = options.agents.filter((spec) => isAbsolute(spec.command));
   const runners = new Map<string, Runner>();
@@ -275,7 +315,8 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const endpoints = new Map<string, Endpoint>();
   const saved = load(options.state);
   const servers: Server[] = [];
-  let tailnetAt: string[] = [];
+  /** Agents being stopped (no session left): `close` waits for them too. */
+  const stopping = new Set<Promise<void>>();
   let closed = false;
 
   function save(): void {
@@ -295,7 +336,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   function runnerFor(spec: AgentSpec): Runner {
     let runner = runners.get(spec.id);
     if (!runner) {
-      runner = { agent: null, line: Promise.resolve(), waiting: 0, closing: new Set() };
+      runner = { agent: null, line: new Line(), waiting: 0, closing: new Set() };
       runners.set(spec.id, runner);
     }
     return runner;
@@ -311,6 +352,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
 
   /** The agent for a spec, started if it isn't running (first use, or it died). */
   async function agentFor(spec: AgentSpec): Promise<Agent> {
+    if (closed) throw new GatewayError(503, "the gateway is stopping");
     const runner = runnerFor(spec);
     if (runner.agent) {
       const agent = await runner.agent.catch(() => null);
@@ -326,6 +368,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       },
       policy: allowed,
       log,
+      ...(options.startLimitMs ? { startLimitMs: options.startLimitMs } : {}),
     });
     runner.agent = starting;
     starting.catch(() => {
@@ -342,14 +385,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const starting = runner.agent;
     runner.agent = null;
     const closing = [...runner.closing];
-    void starting.then(
+    const done = starting.then(
       async (agent) => {
         await Promise.allSettled(closing);
         log(`gateway: ${spec.label} has no session left: stopped`);
-        agent.close();
+        await agent.close();
       },
       () => {},
     );
+    stopping.add(done);
+    void done.then(() => stopping.delete(done));
   }
 
   const busy = (conversation: Conversation) => conversation.turn !== null || conversation.reading;
@@ -482,7 +527,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const system = hash(parsed.system);
     const key = randomUUID();
     const token = randomBytes(24).toString("base64url");
-    const tools = parsed.tools ?? [];
+    const tools = parsed.tools;
     const extras = {
       instructions: parsed.system,
       toolServers:
@@ -594,10 +639,27 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     turn.waiters.clear();
   }
 
+  /**
+   * A turn waiting for the client's tools takes its place in its agent's line again (for the results, or to go
+   * on past a call that timed out): while it waited, the agent's other conversations had their turns.
+   */
+  function resume(conversation: Conversation, turn: Turn): Promise<void> {
+    if (turn.hold || turn.ended) return Promise.resolve();
+    turn.resuming ??= runnerFor(conversation.spec)
+      .line.acquire()
+      .then((release) => {
+        turn.resuming = null;
+        if (turn.ended) release!();
+        else turn.hold = release;
+      });
+    return turn.resuming;
+  }
+
   /** Stops a turn: its waiting calls answered as stopped, the agent asked to cancel. */
   function stopTurn(conversation: Conversation, turn: Turn, why: string): void {
     if (turn.stopping || turn.ended) return;
     turn.stopping = true;
+    turn.markStopped();
     for (const call of turn.held.values()) call.answer([{ type: "text", text: why }], true);
     turn.held.clear();
     turn.ready.length = 0;
@@ -611,6 +673,8 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const gaveUp = new Promise<"gave up">((resolve) => {
       giveUp = () => setTimeout(() => resolve("gave up"), STOP_WAIT_MS).unref();
     });
+    let markStopped: () => void = () => {};
+    const stopped = new Promise<void>((resolve) => (markStopped = resolve));
     const turn: Turn = {
       events: [],
       ready: [],
@@ -622,6 +686,10 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       waiters: new Set(),
       finished: Promise.resolve(),
       giveUp,
+      hold: release,
+      resuming: null,
+      stopped,
+      markStopped,
     };
     conversation.turn = turn;
     conversation.used = Date.now();
@@ -671,7 +739,8 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
           };
           save();
         }
-        release();
+        turn.hold?.();
+        turn.hold = null;
         runnerFor(spec).waiting--;
         notify(turn);
         if (conversation.oneShot && !conversation.reading) drop(conversation);
@@ -709,6 +778,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
           await Promise.race([new Promise((resolve) => setTimeout(resolve, BATCH_MS)), aborted]);
           if (signal.aborted) return;
           flush();
+          // the agent waits for the client: its line is free meanwhile (a chat the tool runs, another chat)
+          turn.hold?.();
+          turn.hold = null;
           answer.toolCalls(turn.ready.splice(0));
           return;
         }
@@ -752,10 +824,13 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         const at = turn.ready.findIndex((candidate) => candidate.id === id);
         if (at >= 0) turn.ready.splice(at, 1);
         conversation.late.set(id, name);
-        resolve({
-          content: [{ type: "text", text: "The user's device didn't answer in time." }],
-          isError: true,
-        });
+        const answer = () =>
+          resolve({
+            content: [{ type: "text", text: "The user's device didn't answer in time." }],
+            isError: true,
+          });
+        // the agent goes on in its place in the line (at once, when the turn is stopped)
+        void Promise.race([resume(conversation, turn), turn.stopped]).then(answer);
       }, hold);
       timer.unref();
       const pending: Call = {
@@ -803,6 +878,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     res.on("close", () => {
       if (!answer.ended) stop.abort();
     });
+    const aborted = new Promise<void>((resolve) =>
+      stop.signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
     // counted from here, so the agent isn't stopped as unused while this request opens its session
     const runner = runnerFor(spec);
     runner.waiting++;
@@ -818,10 +896,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         const { conversation } = waiting;
         const turn = conversation.turn!;
         const input = afterSeen(parsed.input, waiting.seen);
+        const results = !input.some((message) => message.role === "user" && !message.folded);
+        if (results) {
+          // the turn goes on in its place in the agent's line, once the turn there now is over
+          await Promise.race([resume(conversation, turn), aborted]);
+          if (stop.signal.aborted) return stopTurn(conversation, turn, "The user stopped this.");
+        }
         deliver(conversation, turn, input, delivered);
-        // mid-turn: nothing to wait for
-        if (conversation.serving && parsed.tools) void setTools(conversation, parsed.tools);
-        if (!input.some((message) => message.role === "user" && !message.folded)) {
+        // mid-turn: nothing to wait for (an empty list: no more calls in this turn)
+        if (conversation.serving) void setTools(conversation, parsed.tools);
+        if (results) {
           conversation.typed = typedOf([...parsed.prior, ...parsed.input]);
           await read(conversation, turn, answer, stop.signal);
           return;
@@ -840,24 +924,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       }
 
       // one turn at a time per agent: wait for the one before
-      let release!: () => void;
-      const mine = new Promise<void>((resolve) => (release = resolve));
-      const before = runner.line;
-      runner.line = before.then(() => mine);
+      const release = await runner.line.acquire(stop.signal);
+      if (!release) return;
       let started = false;
       try {
-        await Promise.race([
-          before,
-          new Promise<void>((resolve) =>
-            stop.signal.addEventListener("abort", () => resolve(), { once: true }),
-          ),
-        ]);
-        if (stop.signal.aborted) return;
+        if (closed) throw new GatewayError(503, "the gateway is stopping");
         const picked = oneShot ? null : pick(spec, parsed, id, false);
         let conversation = picked?.conversation;
         let replayed = false;
         if (!conversation) {
-          const opened = await open(spec, agent, parsed, id, oneShot);
+          const opened = await opening(spec, open(spec, agent, parsed, id, oneShot));
           conversation = opened.conversation;
           replayed = opened.replayed;
           conversations.add(conversation);
@@ -867,11 +943,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
           }
         }
         const current = conversation;
-        if (parsed.tools) {
-          if (current.serving) await setTools(current, parsed.tools);
-          else if (parsed.tools.length > 0)
-            log(`gateway: ${spec.label}: tools sent to a session opened without them: not offered`);
-        }
+        if (current.serving) await setTools(current, parsed.tools);
+        else if (parsed.tools.length > 0)
+          log(`gateway: ${spec.label}: tools sent to a session opened without them: not offered`);
         await useModel(current, model);
         const input = afterSeen(parsed.input, picked?.seen ?? 0);
         lateResults(current, input, delivered);
@@ -905,9 +979,53 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       log(`gateway: ${spec.label}: ${(error as Error).message}`);
       answer.fail(status, (error as Error).message);
     } finally {
+      answer.dispose();
       runner.waiting--;
       prune();
     }
+  }
+
+  /**
+   * A session being opened, given `openLimitMs`: past it the request fails, and the session, if it opens
+   * after all, is closed.
+   */
+  async function opening<T extends { conversation: Conversation }>(
+    spec: AgentSpec,
+    opened: Promise<T>,
+  ): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(new GatewayError(504, `${spec.label} didn't open a session in ${duration(openLimitMs)}`)),
+        openLimitMs,
+      );
+    });
+    try {
+      return await Promise.race([opened, late]);
+    } catch (failure) {
+      void opened.then(
+        ({ conversation }) => {
+          endpoints.delete(conversation.key);
+          void conversation.agent.closeSession(conversation.session).catch(() => {});
+        },
+        () => {},
+      );
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Stops the turn of the conversation with this id; true when it had one. */
+  async function cancel(id: string): Promise<boolean> {
+    const conversation = [...conversations].find((candidate) => candidate.id === id && candidate.turn);
+    const turn = conversation?.turn;
+    if (!conversation || !turn) return false;
+    log(`gateway: ${conversation.spec.label}: conversation ${id} cancelled`);
+    stopTurn(conversation, turn, "The user stopped this.");
+    await turn.finished;
+    return true;
   }
 
   /** The request's tool results, given to the calls waiting for them; results for calls past theirs, kept. */
@@ -977,6 +1095,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     }
     if (req.method === "POST" && (path === "/v1/chat/completions" || path === "/chat/completions"))
       return chat(req, res, await jsonBody(req));
+    const cancelled = /^\/v1\/conversations\/([^/]+)\/cancel$/.exec(path);
+    if (req.method === "POST" && cancelled) {
+      const id = decodeURIComponent(cancelled[1]);
+      if (id.length > 200 || !/^[\x21-\x7e]+$/.test(id))
+        throw new GatewayError(400, "a conversation id of up to 200 printable characters");
+      req.resume(); // a body, if any, isn't read
+      const done = await cancel(id);
+      res.writeHead(200, { "content-type": "application/json" });
+      return void res.end(JSON.stringify({ cancelled: done }));
+    }
     error(res, 404, `no ${req.method} ${path} here`);
   }
 
@@ -1006,10 +1134,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       error(res, failure instanceof GatewayError ? failure.status : 500, failure.message);
     });
   });
-  await listen(tools, "127.0.0.1", 0);
-  const toolAddress = tools.address();
-  const toolPort = typeof toolAddress === "object" && toolAddress ? toolAddress.port : 0;
-  servers.push(tools);
+  let toolPort = 0;
 
   /** MCP's streamable HTTP: each request a POST answered with a JSON body; a GET stream for the tools' changes. */
   async function mcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1091,7 +1216,12 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         };
       case "tools/call": {
         const name = typeof params.name === "string" ? params.name : "";
-        if (!tools.some((tool) => tool.name === name)) throw new Error(`no tool named ${name}`);
+        if (!tools.some((tool) => tool.name === name))
+          throw new Error(
+            tools.length === 0
+              ? "The device's tools are off for the rest of this answer: answer with what you have."
+              : `no tool named ${name}`,
+          );
         if (!conversation) throw new Error("the session isn't open yet");
         return call(conversation, name, params.arguments);
       }
@@ -1100,15 +1230,30 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     }
   }
 
-  const loopback = serve(() => HOSTS.map((name) => `${name}:${port}`));
-  await listen(loopback, "127.0.0.1", port);
-  const address = loopback.address();
-  port = typeof address === "object" && address ? address.port : port;
-  servers.push(loopback);
+  const stopServer = (server: Server) =>
+    new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
 
-  // the user's own devices: the tailnet addresses on the same port, when Tailscale runs (tried again until it does)
+  // the user's own devices: the tailnet addresses on the same port, when Tailscale runs (tried again until it
+  // does), and only while the user shares it (`setTailnet`)
+  const defaultRun: TailscaleRunner = typeof options.tailnet === "function" ? options.tailnet : cliTailscale;
+  let tailnetRun: TailscaleRunner | null = null;
+  let tailnetServers: Server[] = [];
+  let tailnetAt: string[] = [];
+  let tailnetError: string | undefined;
+  /** Bumped by each setTailnet: a join from before it stops there. */
+  let tailnetGeneration = 0;
   let retry: NodeJS.Timeout | null = null;
-  async function joinTailnet(run: TailscaleRunner): Promise<void> {
+  const tailnetStatus = (): TailnetStatus => ({
+    on: tailnetRun !== null,
+    addresses: [...tailnetAt],
+    ...(tailnetRun && tailnetError ? { error: tailnetError } : {}),
+  });
+
+  async function joinTailnet(run: TailscaleRunner, generation: number): Promise<void> {
+    const stale = () => closed || generation !== tailnetGeneration;
     try {
       const self = await tailnetSelf(run);
       const peers = new Peers(run, self.user);
@@ -1116,50 +1261,100 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       const started: Server[] = [];
       try {
         for (const ip of self.ips) {
+          if (stale()) break;
           const server = serve(() => hosts, peers);
           await listen(server, ip, port);
           started.push(server);
         }
       } catch (failure) {
-        for (const server of started) server.close();
+        await Promise.all(started.map(stopServer));
         throw failure;
       }
-      if (closed) {
-        for (const server of started) server.close();
+      if (stale()) {
+        await Promise.all(started.map(stopServer));
         return;
       }
-      servers.push(...started);
+      tailnetServers = started;
       tailnetAt = [self.dnsName, ...self.ips];
+      tailnetError = undefined;
       log(`gateway: on the tailnet too, for your own devices: http://${self.name}:${port}/v1`);
     } catch (failure) {
-      log(`gateway: not on the tailnet (${(failure as Error).message}): trying again in a minute`);
-      retry = setTimeout(() => void joinTailnet(run), 60_000);
+      if (stale()) return;
+      tailnetError = (failure as Error).message;
+      log(`gateway: not on the tailnet (${tailnetError}): trying again in a minute`);
+      retry = setTimeout(() => void joinTailnet(run, generation), 60_000);
       retry.unref();
     }
   }
-  if (options.tailnet !== false) await joinTailnet(options.tailnet ?? cliTailscale);
+
+  async function setTailnet(on: boolean | TailscaleRunner): Promise<TailnetStatus> {
+    const run = on === false ? null : on === true ? defaultRun : on;
+    const generation = ++tailnetGeneration;
+    if (retry) clearTimeout(retry);
+    retry = null;
+    const leaving = tailnetServers;
+    tailnetServers = [];
+    tailnetAt = [];
+    tailnetError = undefined;
+    await Promise.all(leaving.map(stopServer));
+    if (generation !== tailnetGeneration) return tailnetStatus();
+    tailnetRun = closed ? null : run;
+    if (tailnetRun) await joinTailnet(tailnetRun, generation);
+    else if (leaving.length > 0) log("gateway: off the tailnet: this computer only");
+    return tailnetStatus();
+  }
+
+  /** Stops everything: listeners, turns, agents (their processes gone when it resolves). */
+  async function shutdown(): Promise<void> {
+    closed = true;
+    clearInterval(sweep);
+    tailnetGeneration++;
+    tailnetRun = null;
+    if (retry) clearTimeout(retry);
+    retry = null;
+    const listening = [...servers, ...tailnetServers];
+    servers.length = 0;
+    tailnetServers = [];
+    tailnetAt = [];
+    await Promise.all(listening.map(stopServer));
+    const agents = [...runners.values()].map((runner) => runner.agent);
+    runners.clear();
+    await Promise.all([
+      ...agents.map((starting) =>
+        starting?.then(
+          (agent) => agent.close(),
+          () => {},
+        ),
+      ),
+      ...stopping,
+    ]);
+    conversations.clear();
+    endpoints.clear();
+  }
+
+  // all or nothing: a port taken leaves nothing listening
+  const loopback = serve(() => HOSTS.map((name) => `${name}:${port}`));
+  try {
+    await listen(tools, "127.0.0.1", 0);
+    servers.push(tools);
+    const toolAddress = tools.address();
+    toolPort = typeof toolAddress === "object" && toolAddress ? toolAddress.port : 0;
+    await listen(loopback, "127.0.0.1", port);
+    servers.push(loopback);
+    const address = loopback.address();
+    port = typeof address === "object" && address ? address.port : port;
+    if (options.tailnet) await setTailnet(options.tailnet);
+  } catch (failure) {
+    await shutdown();
+    throw failure;
+  }
 
   return {
     port,
-    tailnet: () => tailnetAt,
-    close: async () => {
-      closed = true;
-      clearInterval(sweep);
-      if (retry) clearTimeout(retry);
-      await Promise.all(
-        servers.map(
-          (server) =>
-            new Promise<void>((resolve) => {
-              server.close(() => resolve());
-              server.closeAllConnections();
-            }),
-        ),
-      );
-      for (const runner of runners.values())
-        await runner.agent?.then((agent) => agent.close()).catch(() => {});
-      runners.clear();
-      conversations.clear();
-    },
+    tailnet: tailnetStatus,
+    setTailnet,
+    cancel,
+    close: shutdown,
   };
 }
 
@@ -1292,6 +1487,11 @@ class Answer {
     error(this.#res, status, message);
   }
 
+  /** Its keep-alive timer stopped, the answer over or not (the request is done with it). */
+  dispose(): void {
+    this.#stopKeepAlive();
+  }
+
   #stopKeepAlive(): void {
     if (this.#keepAlive) clearInterval(this.#keepAlive);
     this.#keepAlive = null;
@@ -1393,9 +1593,12 @@ function typedOf(messages: Message[]): string[] {
   return messages.filter((message) => message.role === "user").map((message) => message.hash);
 }
 
-/** The client's tools: OpenAI's function tools. */
-function parseTools(raw: unknown): Tool[] | null {
-  if (raw === undefined || raw === null) return null;
+/**
+ * The client's tools: OpenAI's function tools. None sent means none, as with OpenAI: a session's tools are the
+ * latest request's, so a request without them (a chat's last tool round) has the agent answer without.
+ */
+function parseTools(raw: unknown): Tool[] {
+  if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new GatewayError(400, '"tools": a list of function tools');
   const tools: Tool[] = [];
   for (const item of raw as {
@@ -1551,4 +1754,41 @@ function replay(prior: Message[], input: string, readsImages: boolean): { text: 
   if (kept.length > 0) lines.push("", `(The images marked [image n] are attached, in that order.)`);
   lines.push("", "The user's next message:", "", input);
   return { text: lines.join("\n"), images: kept };
+}
+
+/** One agent's turns, one at a time, in the order they asked. */
+class Line {
+  #busy = false;
+  #queue: (() => void)[] = [];
+
+  /** Waits for its place: resolves with the function that frees it, or null once `signal` aborts first. */
+  acquire(signal?: AbortSignal): Promise<(() => void) | null> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve(null);
+      const onAbort = () => {
+        const at = this.#queue.indexOf(grant);
+        if (at >= 0) this.#queue.splice(at, 1);
+        resolve(null);
+      };
+      const grant = () => {
+        signal?.removeEventListener("abort", onAbort);
+        this.#busy = true;
+        let freed = false;
+        resolve(() => {
+          if (freed) return;
+          freed = true;
+          this.#next();
+        });
+      };
+      if (!this.#busy) return grant();
+      this.#queue.push(grant);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  #next(): void {
+    const grant = this.#queue.shift();
+    if (grant) grant();
+    else this.#busy = false;
+  }
 }
