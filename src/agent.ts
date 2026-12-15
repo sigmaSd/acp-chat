@@ -109,8 +109,12 @@ export type ChatEvent =
 /** An image sent with a message: its type (image/png, image/jpeg…) and its bytes in base64. */
 export type Image = { mimeType: string; data: string };
 
-/** What a session is opened with beyond the setup: headers for the HTTP tool servers (`x-acp-chat`). */
-export type SessionExtras = { headers?: Record<string, string> };
+/**
+ * What a session is opened with beyond the setup: headers for the HTTP tool servers (`x-acp-chat`), and
+ * instructions of its own instead of the setup's (a gateway's client sends its own system prompt). Codex takes
+ * its instructions per process (CODEX_CONFIG), so its sessions keep the setup's.
+ */
+export type SessionExtras = { headers?: Record<string, string>; instructions?: string };
 
 /** A tool call the agent wants permission for. */
 export type PermissionAsk = { title: string; kind?: string; rawInput?: unknown };
@@ -130,6 +134,7 @@ export type StartOptions = {
 /** What the agent says it can do, as ACP's initialize gives it (the parts read here). */
 type AgentCapabilities = {
   promptCapabilities?: { image?: boolean };
+  sessionCapabilities?: { close?: unknown };
 };
 
 type SessionUpdate = {
@@ -276,7 +281,7 @@ export class Agent {
       "session/new",
       this.#sessionParams(extras),
     );
-    return this.#opened(result.sessionId, result.configOptions, true);
+    return this.#opened(result.sessionId, result.configOptions, extras.instructions);
   }
 
   /**
@@ -290,11 +295,15 @@ export class Agent {
       ...this.#sessionParams(extras),
     });
     // the instructions went with the conversation's first message already
-    return this.#opened(sessionId, result?.configOptions, false);
+    return this.#opened(sessionId, result?.configOptions, null);
   }
 
   #sessionParams(extras: SessionExtras): Record<string, unknown> {
     const { setup, cwd } = this.#options;
+    const meta =
+      extras.instructions === undefined
+        ? this.#prepared.sessionMeta
+        : this.spec.prepare({ ...setup, instructions: extras.instructions }).sessionMeta;
     const pairs = (record: Record<string, string> = {}) =>
       Object.entries(record).map(([name, value]) => ({ name, value }));
     return {
@@ -314,12 +323,20 @@ export class Agent {
               env: pairs(server.env),
             },
       ),
-      ...(this.#prepared.sessionMeta ? { _meta: this.#prepared.sessionMeta } : {}),
+      ...(meta ? { _meta: meta } : {}),
     };
   }
 
-  async #opened(sessionId: string, configOptions: unknown[] | undefined, fresh: boolean): Promise<Session> {
-    const preamble = fresh && this.#prepared.instructionsInPrompt ? this.#options.setup.instructions : "";
+  /** `instructions`: the session's own (undefined: the setup's); null when resumed (they went already). */
+  async #opened(
+    sessionId: string,
+    configOptions: unknown[] | undefined,
+    instructions: string | null | undefined,
+  ): Promise<Session> {
+    const preamble =
+      instructions !== null && this.#prepared.instructionsInPrompt
+        ? (instructions ?? this.#options.setup.instructions)
+        : "";
     const session = new Session(
       this,
       sessionId,
@@ -349,6 +366,21 @@ export class Agent {
   /** Forgets a session the app is done with, here only: the agent keeps its copy (to resume it later). */
   forget(session: Session): void {
     this.#sessions.delete(session.id);
+  }
+
+  /**
+   * Ends a session the app is done with, in the agent too where it can (ACP's session/close: it frees what the
+   * session holds there), and forgets it here. The agent's saved copy stays, to resume later.
+   */
+  async closeSession(session: Session): Promise<void> {
+    this.forget(session);
+    if (this.#capabilities.sessionCapabilities?.close === undefined || !this.running) return;
+    await this.#peer.request("session/close", { sessionId: session.id });
+  }
+
+  /** How many sessions are open here. */
+  get sessions(): number {
+    return this.#sessions.size;
   }
 
   /** False once the agent process has exited (crashed, killed or closed). */

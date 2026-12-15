@@ -5,7 +5,8 @@
 //   for await (const event of session.prompt("What did people think?")) …
 //
 // The app's tools are served by a script of its own (see ./tools, `serveTools`). For a chat in a page,
-// `chatServer` gives the HTTP routes and ./element the <acp-chat> panel that talks to them.
+// `chatServer` gives the HTTP routes and ./element the <acp-chat> panel that talks to them. `gateway` serves
+// the agents to the user's own chat clients as an OpenAI-style API (the acp-gateway command).
 
 export { Agent, Session, toolsOnly } from "./agent.ts";
 export type {
@@ -37,6 +38,8 @@ export type { LocalModel, LocalOptions, LocalServer } from "./local-models.ts";
 export type { AgentOptions, Where } from "./agents.ts";
 export { RpcError, RpcPeer } from "./rpc.ts";
 export { chatServer } from "./server.ts";
+export { gateway, GatewayError } from "./gateway.ts";
+export type { Gateway, GatewayOptions } from "./gateway.ts";
 export { AnswerRecord, ChatStore, inOrder, replay, summary } from "./store.ts";
 export type {
   About,

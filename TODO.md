@@ -14,6 +14,7 @@
 - [ ] A gateway: the agents served as an OpenAI-style API (`/v1/models`, `/v1/chat/completions`) on port 9932,
       separate from llamatop, for the user's own devices over Tailscale only (no key; the subscriptions' terms
       allow one person's own use, checked 2026-12-12). Sessions by a conversation id, the client's tools as an
-      MCP server the gateway serves, a call returned as `tool_calls` and resumed by its id. Needs
-      `@sigmasd/tailnet`, and the Codex item above before Codex is served. Plan:
+      MCP server the gateway serves, a call returned as `tool_calls` and resumed by its id. The loopback-only
+      first step is built (2026-12-15: `acp-gateway`, Claude and opencode, no client tools); the rest needs
+      `@sigmasd/tailnet`, and the Codex item above before Codex is served. Plan, with what's still to do:
       [docs/plans/gateway.md](docs/plans/gateway.md)
