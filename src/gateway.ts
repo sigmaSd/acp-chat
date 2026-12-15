@@ -81,7 +81,8 @@ export type GatewayOptions = {
   maxSessions?: number;
   /**
    * How long a call to the client's tools waits for its result, by agent id: a little less than the agent's own
-   * limit (Codex: 60 s by default for an MCP tool), 5 minutes for the others. `default` for any agent.
+   * limit, as tools/hold.ts measured it (2026-12-15: Codex 300 s; Claude 60 s, raised to 6 minutes here with
+   * its MCP_TOOL_TIMEOUT; opencode over 6 minutes), else 5 minutes. `default` for any agent.
    */
   holdMs?: Record<string, number>;
 };
@@ -103,7 +104,22 @@ const BODY_LIMIT = 64 << 20;
 const STOP_WAIT_MS = 15_000;
 /** Calls the agent makes this close together go out in one response. */
 const BATCH_MS = 100;
-const HOLD_MS: Record<string, number> = { default: 5 * 60_000, codex: 55_000 };
+/** How long a prompt waits for the agent to list the client's tools again, told they changed. */
+const RELIST_WAIT_MS = 2000;
+const HOLD_MS: Record<string, number> = { default: 5 * 60_000, codex: 290_000 };
+/** Claude's wait for an MCP tool (60 s by default): past the hold, so the gateway's answer comes first. */
+const CLAUDE_TOOL_TIMEOUT_MS = 6 * 60_000;
+/** Claude waiting for the client's tools as long as the gateway holds them (MCP_TOOL_TIMEOUT). */
+function claudeWaiting(spec: AgentSpec): AgentSpec {
+  return {
+    ...spec,
+    prepare: (setup) => {
+      const prepared = spec.prepare(setup);
+      return { ...prepared, env: { ...prepared.env, MCP_TOOL_TIMEOUT: String(CLAUDE_TOOL_TIMEOUT_MS) } };
+    },
+  };
+}
+
 /** Without a system message: the instructions a session gets. */
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant, chatting with the user.";
 /** In a replay, each message at most, each tool result (characters), and the images kept. */
@@ -163,6 +179,17 @@ type Call = {
 };
 
 /** An agent's turn: it runs on its own, and the HTTP responses read it, one after another across tool calls. */
+/** A session's endpoint of the client's tools: registered before the session opens, the conversation after. */
+type Endpoint = {
+  token: string;
+  tools: Tool[];
+  conversation?: Conversation;
+  /** The agent's open GET streams, for notifications/tools/list_changed. */
+  streams: Set<ServerResponse>;
+  /** Told the tools changed: called when the agent lists them again. */
+  relisted?: () => void;
+};
+
 type Turn = {
   events: ChatEvent[];
   /** Calls not sent to the client yet. */
@@ -245,7 +272,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
    * The tool endpoints, by key: registered before the session opens (Claude connects to its tool servers
    * during session/new), their conversation once it has one.
    */
-  const endpoints = new Map<string, { token: string; tools: Tool[]; conversation?: Conversation }>();
+  const endpoints = new Map<string, Endpoint>();
   const saved = load(options.state);
   const servers: Server[] = [];
   let tailnetAt: string[] = [];
@@ -289,7 +316,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       const agent = await runner.agent.catch(() => null);
       if (agent?.running) return agent;
     }
-    const starting = Agent.start(spec, {
+    const starting = Agent.start(spec.id === "claude" ? claudeWaiting(spec) : spec, {
       cwd: options.cwd,
       // the tool server's name, for an agent that allows tools per process (opencode: device_*); each session
       // gets its own server, with its own tools
@@ -330,7 +357,44 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   /** Forgets a conversation here (its session is closed by `drop`, or already lost). */
   function forget(conversation: Conversation): void {
     conversations.delete(conversation);
-    if (endpoints.get(conversation.key)?.conversation === conversation) endpoints.delete(conversation.key);
+    const endpoint = endpoints.get(conversation.key);
+    if (endpoint?.conversation !== conversation) return;
+    endpoints.delete(conversation.key);
+    for (const stream of endpoint.streams) stream.end();
+  }
+
+  /**
+   * A request's tools for a session that has the client's tool server: when they changed, the agent is told
+   * (notifications/tools/list_changed, on the streams it opened) and lists them again.
+   */
+  async function setTools(conversation: Conversation, tools: Tool[]): Promise<void> {
+    const shape = (list: Tool[]) => JSON.stringify(list);
+    if (shape(conversation.tools) === shape(tools)) return;
+    conversation.tools = tools;
+    const endpoint = endpoints.get(conversation.key);
+    const streams = endpoint?.streams ?? new Set();
+    // the next prompt waits for the agent's new list (Claude takes the tools a turn has when it starts)
+    const relisted =
+      endpoint && streams.size > 0
+        ? new Promise<void>((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              if (endpoint.relisted === done) endpoint.relisted = undefined;
+              resolve();
+            };
+            const timer = setTimeout(done, RELIST_WAIT_MS);
+            endpoint.relisted = done;
+          })
+        : Promise.resolve();
+    for (const stream of streams) {
+      stream.write(
+        `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })}\n\n`,
+      );
+    }
+    log(
+      `gateway: ${conversation.spec.label}: the client's tools changed (${streams.size > 0 ? "told" : "not listening: from its next listing"})`,
+    );
+    await relisted;
   }
 
   function drop(conversation: Conversation): void {
@@ -452,7 +516,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       notes: [],
       oneShot,
     });
-    const endpoint: { token: string; tools: Tool[]; conversation?: Conversation } = { token, tools };
+    const endpoint: Endpoint = { token, tools, streams: new Set() };
     if (tools.length > 0) endpoints.set(key, endpoint);
     const opened = (session: Session, replayed: boolean) => {
       const conversation = make(session);
@@ -755,7 +819,8 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         const turn = conversation.turn!;
         const input = afterSeen(parsed.input, waiting.seen);
         deliver(conversation, turn, input, delivered);
-        if (conversation.serving && parsed.tools) conversation.tools = parsed.tools;
+        // mid-turn: nothing to wait for
+        if (conversation.serving && parsed.tools) void setTools(conversation, parsed.tools);
         if (!input.some((message) => message.role === "user" && !message.folded)) {
           conversation.typed = typedOf([...parsed.prior, ...parsed.input]);
           await read(conversation, turn, answer, stop.signal);
@@ -803,7 +868,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         }
         const current = conversation;
         if (parsed.tools) {
-          if (current.serving) current.tools = parsed.tools;
+          if (current.serving) await setTools(current, parsed.tools);
           else if (parsed.tools.length > 0)
             log(`gateway: ${spec.label}: tools sent to a session opened without them: not offered`);
         }
@@ -946,7 +1011,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const toolPort = typeof toolAddress === "object" && toolAddress ? toolAddress.port : 0;
   servers.push(tools);
 
-  /** MCP's streamable HTTP, the plain-JSON half: each request a POST, each answer a JSON body. */
+  /** MCP's streamable HTTP: each request a POST answered with a JSON body; a GET stream for the tools' changes. */
   async function mcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const host = (req.headers.host ?? "").toLowerCase();
     if (host !== `127.0.0.1:${toolPort}` && host !== `localhost:${toolPort}`)
@@ -958,7 +1023,19 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const sent = /^bearer (.+)$/i.exec(req.headers.authorization ?? "")?.[1]?.trim() ?? "";
     if (!endpoint || !same(sent, endpoint.token)) return error(res, 401, "wrong or missing token");
     if (req.method === "DELETE") return void res.writeHead(200).end();
-    if (req.method !== "POST") return void res.writeHead(405, { allow: "POST, DELETE" }).end();
+    if (req.method === "GET" && (req.headers.accept ?? "").includes("text/event-stream")) {
+      // the server-sent half: notices that the tools changed
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.write(": open\n\n");
+      endpoint.streams.add(res);
+      const alive = setInterval(() => res.write(": keep-alive\n\n"), keepAliveMs);
+      res.on("close", () => {
+        clearInterval(alive);
+        endpoint.streams.delete(res);
+      });
+      return;
+    }
+    if (req.method !== "POST") return void res.writeHead(405, { allow: "GET, POST, DELETE" }).end();
     const body = await jsonBody(req);
     const messages = (Array.isArray(body) ? body : [body]) as {
       id?: unknown;
@@ -985,10 +1062,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     res.end(JSON.stringify(Array.isArray(body) ? replies : replies[0]));
   }
 
-  async function rpc(
-    endpoint: { tools: Tool[]; conversation?: Conversation },
-    message: { method?: unknown; params?: unknown },
-  ): Promise<unknown> {
+  async function rpc(endpoint: Endpoint, message: { method?: unknown; params?: unknown }): Promise<unknown> {
     const { conversation } = endpoint;
     const tools = conversation?.tools ?? endpoint.tools;
     const params = (message.params ?? {}) as {
@@ -1000,13 +1074,14 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       case "initialize":
         return {
           protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : MCP_PROTOCOL,
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: SERVER, version: "1" },
           instructions: "The tools of the device the user is chatting from.",
         };
       case "ping":
         return {};
       case "tools/list":
+        endpoint.relisted?.();
         return {
           tools: tools.map((tool) => ({
             name: tool.name,

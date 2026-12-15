@@ -234,6 +234,16 @@ test("gateway: the system message is the session's instructions, the model one o
   }
 });
 
+test("gateway: Claude waits for the client's tools longer than the gateway holds them", async () => {
+  const served = await start({ agents: [fake, { ...fake, id: "claude", label: "Claude" }] });
+  try {
+    expect(JSON.parse(await say(served, [user("show")])).toolTimeout).toBeNull();
+    expect(JSON.parse(await say(served, [user("show")], {}, "claude")).toolTimeout).toBe("360000");
+  } finally {
+    await served.close();
+  }
+});
+
 test("gateway: one turn at a time per agent, the second request waiting for the first", async () => {
   const served = await start();
   try {
@@ -613,6 +623,47 @@ test("tools: only the client's own tools are allowed; the tool server wants the 
     expect(tools.result.tools.map((tool) => tool.name)).toEqual(["clock", "alarm"]);
     // without tools: no tool server
     expect(JSON.parse(await say(served, [user("show")])).session.mcpServers).toEqual([]);
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: a request with other tools tells the agent, which lists them again", async () => {
+  const served = await start();
+  const id = { "x-conversation": "changing" };
+  try {
+    const first = await ask(served, [user("hello")], id);
+    expect(first.content).toBe("Hello");
+    // the same tools again: nothing to tell
+    const same = await ask(
+      served,
+      [user("hello"), { role: "assistant", content: "Hello" }, user("changes")],
+      id,
+    );
+    expect(same.content).toBe("changes=0 tools=clock,alarm");
+    const more = [
+      ...TOOLS,
+      { type: "function", function: { name: "camera", parameters: { type: "object" } } },
+    ];
+    const changed = await read(
+      await post(
+        served,
+        {
+          model: "fake",
+          stream: true,
+          tools: more,
+          messages: [
+            user("hello"),
+            { role: "assistant", content: "Hello" },
+            user("changes"),
+            { role: "assistant", content: same.content },
+            user("changes"),
+          ],
+        },
+        id,
+      ),
+    );
+    expect(changed.content).toBe("changes=1 tools=clock,alarm,camera");
   } finally {
     await served.close();
   }

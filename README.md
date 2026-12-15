@@ -388,10 +388,14 @@ a fake DOM, [tests/element.test.ts](tests/element.test.ts)).
 chat app you already use, such as Llama Chat on your phone, can talk to them, with the phone's own tools:
 
 ```sh
-# the adapters, over your own claude and codex (opencode speaks ACP itself)
-npm install -g --omit=optional @agentclientprotocol/claude-agent-acp @agentclientprotocol/codex-acp
-npx -p @sigmasd/acp-chat acp-gateway   # http://127.0.0.1:9932/v1, and http://<your-pc>:9932/v1 over Tailscale
+npm install -g @sigmasd/acp-chat
+acp-gateway install   # http://127.0.0.1:9932/v1, and http://<your-pc>:9932/v1 over Tailscale, from now on
 ```
+
+`install` gets the adapters for your own `claude` and `codex` (opencode speaks ACP itself) and, on Linux, runs
+the gateway as a systemd user service at every login (`journalctl --user -u acp-gateway` for its log,
+`acp-gateway uninstall` to remove it). Plain `acp-gateway` runs it in the terminal instead. In the chat app,
+add `http://<your-pc>:9932/v1` as a server, with no key.
 
 It's for reaching **your own** agents from **your own** devices, not for getting an API out of a subscription.
 Claude's and ChatGPT's plans are for their holder's own use, so it answers only this computer and your own

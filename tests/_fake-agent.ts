@@ -16,6 +16,8 @@
 //                session's HTTP tool server and says what it answered (or that it was refused)
 //   "use2 <a> <b>"         calls two tools at once, then says both answers ("use2late": the second 300 ms later)
 //   "sneak"      asks permission for Bash, and says whether it got it
+//   "changes"    says how many tools/list_changed notices its tool server sent (on the GET stream every session
+//                opens to it, like Claude) and the tools it lists now: changes=1 tools=a,b
 //   anything else: echoes it
 // Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
 
@@ -25,6 +27,26 @@ import { RpcPeer } from "../src/rpc.ts";
 let lastSession: unknown = null;
 /** Each session's tool servers, as session/new or session/resume gave them. */
 const servers = new Map<string, McpServer[]>();
+/** Each session's tools/list_changed notices, from its first HTTP tool server's GET stream. */
+const changes = new Map<string, number>();
+
+/** Opens the server's GET stream and counts the notices on it. */
+function listen(sessionId: string, server: Extract<McpServer, { url: string }>): void {
+  changes.set(sessionId, 0);
+  const headers: Record<string, string> = { accept: "text/event-stream" };
+  for (const header of server.headers ?? []) headers[header.name] = header.value;
+  void fetch(server.url, { headers })
+    .then(async (response) => {
+      if (!response.ok || !response.body) return;
+      const decoder = new TextDecoder();
+      for await (const chunk of response.body) {
+        const seen =
+          decoder.decode(chunk, { stream: true }).split("notifications/tools/list_changed").length - 1;
+        changes.set(sessionId, (changes.get(sessionId) ?? 0) + seen);
+      }
+    })
+    .catch(() => {});
+}
 let sessions = 0;
 const settings = new Map<string, Record<string, string>>();
 
@@ -104,6 +126,8 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
           working.push(server);
       }
       servers.set(sessionId, working);
+      const first = working.find((server) => "url" in server);
+      if (first && "url" in first) listen(sessionId, first);
       settings.set(sessionId, { model: "mini", effort: "low", mode: "agent" });
       return { sessionId, configOptions: configOptions(sessionId) };
     }
@@ -186,6 +210,13 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
     );
     client.close();
     message("m2", answers.join("; "));
+  } else if (text.endsWith("changes")) {
+    const server = servers.get(p.sessionId)?.[0];
+    const client = server ? await connect(server) : null;
+    client?.close();
+    say(
+      `changes=${changes.get(p.sessionId) ?? 0} tools=${client?.tools.map((tool) => tool.name).join(",") ?? ""}`,
+    );
   } else if (text.endsWith("sneak")) {
     say(`Bash=${(await ask("Bash")) ? "yes" : "no"}`);
   } else if (text.endsWith("session")) {
@@ -296,6 +327,7 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
       JSON.stringify({
         session: lastSession,
         env: process.env.FAKE_ENV ?? null,
+        toolTimeout: process.env.MCP_TOOL_TIMEOUT ?? null,
         prompt: text,
         blocks: p.prompt.map((block: { type: string }) => block.type),
       }),

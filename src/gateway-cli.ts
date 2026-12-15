@@ -4,19 +4,22 @@
 // on the user's own devices (http://<this computer's name>:9932/v1).
 //
 //   acp-gateway [--port 9932] [--root <folder>] [--no-tailnet] [claude] [codex] [opencode]
+//   acp-gateway install [the same options]    the adapters, and a service that runs it at login (Linux)
+//   acp-gateway uninstall
 //
 // --no-tailnet: this computer only. --root: a folder whose node_modules/.bin holds the adapters
-// (claude-agent-acp, codex-acp), as tools/probe.ts takes it;
-// without it they're looked for on PATH and where installers put them. Agents named: only those (all found,
-// by default). Its state (each conversation's session, the agents' models) and the agents' empty working folder
-// are in $XDG_STATE_HOME/acp-gateway (~/.local/state/acp-gateway).
+// (claude-agent-acp, codex-acp), as tools/probe.ts takes it; without it, the ones `install` put in
+// ~/.local/share/acp-gateway/adapters (src/gateway-service.ts), then PATH and where installers put programs.
+// Agents named: only those (all found, by default). Its state (each conversation's session, the agents' models)
+// and the agents' empty working folder are in $XDG_STATE_HOME/acp-gateway (~/.local/state/acp-gateway).
 
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { claude, codex, opencode, type AgentOptions } from "./agents.ts";
 import type { AgentSpec } from "./agent.ts";
 import { gateway } from "./gateway.ts";
+import { adaptersFolder, install, uninstall } from "./gateway-service.ts";
 
 /** The agents it serves. */
 const SERVED: Record<string, (options?: AgentOptions) => AgentSpec> = { claude, codex, opencode };
@@ -26,12 +29,13 @@ const LATER: Record<string, string> = {
 
 function usage(message: string): never {
   console.error(
-    `${message}\nusage: acp-gateway [--port 9932] [--root <folder>] [--no-tailnet] [claude] [codex] [opencode]`,
+    `${message}\nusage: acp-gateway [install | uninstall] [--port 9932] [--root <folder>] [--no-tailnet] [claude] [codex] [opencode]`,
   );
   process.exit(2);
 }
 
 const args = process.argv.slice(2);
+const command = args[0] === "install" || args[0] === "uninstall" ? args.shift() : undefined;
 let port = 9932;
 let root: string | undefined;
 let tailnet = true;
@@ -51,6 +55,20 @@ for (let i = 0; i < args.length; i++) {
   else usage(`no agent "${arg}" (served: ${Object.keys(SERVED).join(", ")})`);
 }
 
+if (command) {
+  const say = (line: string) => console.log(`acp-gateway: ${line}`);
+  try {
+    // the service starts elsewhere: --root as an absolute path
+    const kept = args.map((arg, i) => (args[i - 1] === "--root" ? resolve(arg) : arg));
+    if (command === "install") install(process.argv[1], kept, say);
+    else uninstall(say);
+  } catch (error) {
+    console.error(`acp-gateway ${command}: ${(error as Error).message}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
 const state =
   process.platform === "win32"
     ? join(process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "acp-gateway")
@@ -60,7 +78,9 @@ const state =
 const cwd = join(state, "work");
 mkdirSync(cwd, { recursive: true });
 
-const agents = (names.length > 0 ? names : Object.keys(SERVED)).map((name) => SERVED[name]({ root }));
+const agents = (names.length > 0 ? names : Object.keys(SERVED)).map((name) =>
+  SERVED[name]({ root: root ?? adaptersFolder() }),
+);
 for (const spec of agents) {
   // findBin gives back the bare name when it found nothing
   console.log(

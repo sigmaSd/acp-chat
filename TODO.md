@@ -7,5 +7,4 @@
       speech models out of the chat list, then voice to the PC. Needs `@sigmasd/tailnet` and llamatop's "Your
       own devices don't need the key" first. Plan: [docs/plans/remote-models.md](docs/plans/remote-models.md)
 - [ ] The gateway (`acp-gateway`, built 2026-12-15): move src/tailnet.ts into `@sigmasd/tailnet` once it
-      exists, measure each agent's tool-call hold time (tools/probe.ts), and try it by hand from the phone with
-      Llama Chat. Plan, with what's built and what's left: [docs/plans/gateway.md](docs/plans/gateway.md)
+      exists, and try it by hand from the phone with Llama Chat (`acp-gateway install` runs it at login). Plan, with what's built and what's left: [docs/plans/gateway.md](docs/plans/gateway.md)

@@ -153,13 +153,17 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   peer first (`tailscale whois`: same user, untagged), then Host (its names and addresses) and Origin, as the
   loopback one does. Chat bodies JSON only.
 - **The client's tools:** an MCP endpoint per session on another 127.0.0.1 port, `/mcp/<key>` with a bearer
-  token per session, plain-JSON streamable HTTP (no server-sent stream). It's registered before session/new:
+  token per session, streamable HTTP with plain-JSON answers. It's registered before session/new:
   Claude connects to its tool servers while the session opens. The server is called `device`; the agent's
   permission asks pass only for the session's own tools of the client (`PermissionAsk.sessionId`, new in
-  `Agent`), and opencode, which allows tools per process, gets `device_*`. A session opened without tools
-  keeps none: tools a later request brings aren't offered (Llama Chat sends them from the first message).
-- **Holding a call:** 5 minutes, Codex 55 s (its MCP tool timeout, 60 s by default, can't be raised through
-  its adapter). Not measured with the "hold a call 6 minutes" probe: `holdMs` takes other values.
+  `Agent`), and opencode, which allows tools per process, gets `device_*`. A request with other tools than
+  the session has tells the agent (`notifications/tools/list_changed` on the GET stream it opens), and the
+  next prompt waits up to 2 s for it to list them again: Claude takes the tools a turn has when it starts. A
+  session opened without tools keeps none (Llama Chat sends them from the first message).
+- **Holding a call**, as `node tools/hold.ts` measured each agent's own wait for an MCP tool (2026-12-15,
+  claude-agent-acp 0.113.0, codex-acp 2.12.1, opencode): Claude 60 s, raised to 6 minutes by the gateway
+  (`MCP_TOOL_TIMEOUT`, which reaches Claude Code through its adapter: 90 s gave 90 s), so held 5 minutes;
+  Codex 300 s, held 290 s; opencode over 6 minutes, held 5.
 - **One-shots:** `x-one-shot: 1` instead of "no id and no tools", which would also catch every message of a
   client that sends neither (Llama Chat desktop until now). Without an id, sessions are matched by the typed
   messages and the last answer's text.
@@ -179,17 +183,19 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   by id, "It's 17:42 (5:42 PM) on your phone"); Codex with a system message only per-session instructions
   could carry ("Bonjour !"); opencode (big-pickle, a free model) calling the client's tool; the tailnet
   listener answering this computer by its tailnet name and address; Llama Chat desktop's own client code
-  against the gateway (fake agent).
+  against the gateway (fake agent); Claude calling a tool the chat's second request brought.
+- **Running on its own:** `acp-gateway install` puts the adapters in ~/.local/share/acp-gateway/adapters (npm,
+  the tested versions, no release under 3 days old, no install scripts, without the agents' own copies) and,
+  on Linux, a systemd user service running `acp-gateway` with the same arguments and the shell's PATH, started
+  at login. `acp-gateway uninstall` takes both away. Checked with a stand-in systemctl.
 
 ## Still to do
 
 - **`@sigmasd/tailnet`:** move src/tailnet.ts into the package when it exists (helix-top's plan), and use its
   `listen`.
-- **The hold time, measured:** the "hold a call 6 minutes" check in tools/probe.ts for each agent, then
-  `HOLD_MS` from it.
 - **By hand, on the phone:** Llama Chat on the phone with Claude over the tailnet, a reminder made through the
   phone's tool, a confirm card left for two minutes.
-- **A tool list that changes** mid-session (`notifications/tools/list_changed` needs the server-sent half of
-  MCP's HTTP transport).
+- **Codex and opencode with a tool list that changes:** checked with Claude only.
+- **Started at boot** rather than login: `loginctl enable-linger`, the user's choice.
 - **Later:** ACP itself over a WebSocket, for clients that want the plan, permission prompts and each tool call
   as it happens.
