@@ -317,7 +317,10 @@ function configOptions(session: Session): unknown[] {
             category: "thought_level",
             type: "select",
             currentValue: session.effort,
-            options: levels.map((level) => ({ value: level, name: EFFORT_NAMES[level] ?? level.charAt(0).toUpperCase() + level.slice(1) })),
+            options: levels.map((level) => ({
+              value: level,
+              name: EFFORT_NAMES[level] ?? level.charAt(0).toUpperCase() + level.slice(1),
+            })),
           },
         ]
       : []),
