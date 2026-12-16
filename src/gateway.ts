@@ -5,9 +5,10 @@
 //
 //   GET  /v1/models              one model per agent installed (`claude`, `codex`, `opencode`), and each
 //                                agent's own models (`claude/sonnet`, `opencode/<provider>/<model>`), all
-//                                ready, `meta.agent` the agent's id; `meta.efforts` a model's effort levels,
-//                                least to most (the agent's own values, its "default" left out), where known
-//                                and it has any
+//                                ready, `meta.agent` the agent's id; a model's effort levels, least to most (the
+//                                agent's own values, its "default" left out), where known and it has any, as
+//                                `meta.efforts` and as llama-server's /props says them (`chat_template_caps:
+//                                {reasoning_effort_levels}`, as llamatop lists them too)
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
 //                                calls to the client's tools as `tool_calls`; `reasoning_effort` sets the
@@ -1224,6 +1225,10 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       const levels = ordered(saved.levels[spec.id]?.[model] ?? []);
       return levels.length > 0 ? { efforts: levels } : {};
     };
+    const caps = (spec: AgentSpec, model: string) => {
+      const levels = ordered(saved.levels[spec.id]?.[model] ?? []);
+      return levels.length > 0 ? { chat_template_caps: { reasoning_effort_levels: levels } } : {};
+    };
     return installed.flatMap((spec) => [
       {
         id: spec.id,
@@ -1231,6 +1236,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         created: 0,
         owned_by: "acp-gateway",
         meta: { kind: "chat", ready: true, name: spec.label, agent: spec.id, ...efforts(spec, "") },
+        ...caps(spec, ""),
       },
       ...(saved.models[spec.id] ?? []).map((value) => ({
         id: `${spec.id}/${value}`,
@@ -1238,6 +1244,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         created: 0,
         owned_by: "acp-gateway",
         meta: { kind: "chat", ready: true, agent: spec.id, ...efforts(spec, value) },
+        ...caps(spec, value),
       })),
     ]);
   }
