@@ -24,12 +24,19 @@
 // as `chat_template_kwargs`). Sessions live in this process: resumed while it runs; after that, acp-chat gives
 // the chat so far as text.
 //
+// With the user's other computers (`devices`), their models are listed after this computer's, each named with
+// where it runs ("Qwen4-35B-A3B · pc"), and never chosen by default when this computer has one; why a computer's
+// models aren't there ("pc is off") is the model setting's description. A chat on a computer that stopped
+// answering says so, and its model list is asked again.
+//
 // Started with: ACP_CHAT_LOCAL_URL (a server of the app's own), ACP_CHAT_LOCAL_KEY (its key),
-// ACP_CHAT_LOCAL_MODEL (the model to start with), ACP_CHAT_LOCAL_DISCOVER=0 (that server only).
+// ACP_CHAT_LOCAL_MODEL (the model to start with), ACP_CHAT_LOCAL_DISCOVER=0 (that server only),
+// ACP_CHAT_LOCAL_DEVICES=1 (the user's other computers too), ACP_CHAT_LOCAL_SEEN (the file remembering them),
+// ACP_CHAT_LOCAL_DEVICE_PORT (llamatop's port there, 9931).
 
 import { randomUUID } from "node:crypto";
 import { connect, events, type McpClient, type McpServer, type McpTool } from "./local-mcp.ts";
-import { details, findModels, type LocalModel, type LocalOptions } from "./local-models.ts";
+import { details, findLocal, type LocalModel, type LocalOptions } from "./local-models.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -61,6 +68,8 @@ type Session = {
   /** The conversation, without the system prompt. */
   history: Message[];
   models: LocalModel[];
+  /** Why some computers' models aren't listed ("pc is off"). */
+  notes: string[];
   model: LocalModel | null;
   /** Its thinking: "default" (the model's own, nothing sent), "off", or one of the model's efforts. */
   effort: string;
@@ -75,7 +84,21 @@ const CONFIG: LocalOptions & { model?: string } = {
   ...(process.env.ACP_CHAT_LOCAL_KEY ? { key: process.env.ACP_CHAT_LOCAL_KEY } : {}),
   ...(process.env.ACP_CHAT_LOCAL_MODEL ? { model: process.env.ACP_CHAT_LOCAL_MODEL } : {}),
   discover: process.env.ACP_CHAT_LOCAL_DISCOVER !== "0",
+  devices: process.env.ACP_CHAT_LOCAL_DEVICES === "1",
+  ...(process.env.ACP_CHAT_LOCAL_SEEN ? { seen: process.env.ACP_CHAT_LOCAL_SEEN } : {}),
+  ...(Number(process.env.ACP_CHAT_LOCAL_DEVICE_PORT) > 0
+    ? { devicePort: Number(process.env.ACP_CHAT_LOCAL_DEVICE_PORT) }
+    : {}),
 };
+
+/** Another of the user's computers didn't answer at all (off, asleep, off the tailnet). */
+class Unreachable extends Error {
+  readonly device: string;
+  constructor(device: string, cause: unknown) {
+    super(`${device} isn't answering`, { cause });
+    this.device = device;
+  }
+}
 
 /** Rounds of tool calls in one answer, at most. */
 const MAX_ROUNDS = 30;
@@ -132,6 +155,7 @@ async function onRequest(method: string, params: Record<string, unknown>): Promi
         tools: null,
         history: [],
         models: [],
+        notes: [],
         model: null,
         effort: "default",
         ratio: 1 / 3,
@@ -202,15 +226,27 @@ async function close(session: Session): Promise<void> {
   for (const client of (await tools?.catch(() => null))?.clients ?? []) client.close();
 }
 
-/** The models running now; the session's model kept if it's still there, else the one asked for, a loaded one, the first. */
+/**
+ * The models running now; the session's model kept if it's still there, else the one asked for, a loaded one,
+ * the first: one of this computer's when there's one, the user's other computers' after.
+ */
 async function discover(session: Session): Promise<void> {
-  session.models = await findModels(CONFIG);
+  const found = await findLocal(CONFIG);
+  session.models = found.models;
+  session.notes = found.notes;
   const current = session.model && session.models.find((model) => model.value === session.model!.value);
   const wanted = CONFIG.model
     ? session.models.find((model) => model.value === CONFIG.model || model.id === CONFIG.model)
     : undefined;
+  const here = session.models.filter((model) => !model.server.device);
   session.model =
-    current ?? wanted ?? session.models.find((model) => model.ready) ?? session.models[0] ?? null;
+    current ??
+    wanted ??
+    here.find((model) => model.ready) ??
+    here[0] ??
+    session.models.find((model) => model.ready) ??
+    session.models[0] ??
+    null;
   if (session.model && !efforts(session.model).includes(session.effort)) session.effort = "default";
 }
 
@@ -244,6 +280,11 @@ function thinkingSent(session: Session, model: LocalModel): Record<string, unkno
   return { chat_template_kwargs: { reasoning_effort: session.effort } };
 }
 
+/** A model's name as listed: with where it runs when that's another of the user's computers. */
+function nameOf(model: LocalModel): string {
+  return model.server.device ? `${model.id} · ${model.server.device}` : model.id;
+}
+
 function configOptions(session: Session): unknown[] {
   if (!session.model) return [];
   const levels = efforts(session.model);
@@ -254,9 +295,11 @@ function configOptions(session: Session): unknown[] {
       category: "model",
       type: "select",
       currentValue: session.model.value,
+      // why some computers' models aren't there
+      ...(session.notes.length ? { description: session.notes.join(" · ") } : {}),
       options: session.models.map((model) => ({
         value: model.value,
-        name: model.id,
+        name: nameOf(model),
         description: model.server.label,
       })),
     },
@@ -295,7 +338,11 @@ async function prompt(session: Session, blocks: Block[]): Promise<{ stopReason: 
         update(session, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
     }
     const model = session.model;
-    if (!model) throw new RpcError(-32000, NO_SERVER);
+    if (!model)
+      throw new RpcError(
+        -32000,
+        session.notes.length ? `${NO_SERVER} (${session.notes.join("; ")}.)` : NO_SERVER,
+      );
     const before = JSON.stringify(configOptions(session));
     await details(model);
     // its thinking's settings, known once its run is there
@@ -323,6 +370,16 @@ async function prompt(session: Session, blocks: Block[]): Promise<{ stopReason: 
     // what this question added goes: the next one starts where the last answer ended
     forget(session, question);
     if (abort.signal.aborted) return { stopReason: "cancelled" };
+    if (error instanceof Unreachable) {
+      // the other computer went away (off, asleep): the list as it is now, the model there no longer chosen
+      const gone = error.device;
+      await discover(session);
+      update(session, { sessionUpdate: "config_option_update", configOptions: configOptions(session) });
+      throw new RpcError(
+        -32000,
+        `${gone} isn't answering (is it off?). ${session.model ? "Ask again: the chat goes on with a model still running." : NO_SERVER}`,
+      );
+    }
     throw error;
   } finally {
     session.running = null;
@@ -436,6 +493,7 @@ async function complete(
       });
     } catch (error) {
       if (signal.aborted) return { message: null, calls: [], finish: "cancelled" };
+      if (model.server.device) throw new Unreachable(model.server.device, error);
       throw new Error(`${model.server.label} (${model.server.url}): ${(error as Error).message}`, {
         cause: error,
       });

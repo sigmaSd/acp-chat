@@ -162,6 +162,7 @@ form { position: relative; display: flex; flex-direction: column; padding: .2rem
 .models .tag { font-size: .68rem; font-weight: 600; color: var(--_accent);
   border: 1px solid currentColor; border-radius: 999px; padding: 0 .4rem; }
 .models li.empty { cursor: default; color: var(--_muted); }
+.models li.note { cursor: default; color: var(--_muted); font-size: 0.9em; white-space: normal; }
 textarea { font: inherit; color: inherit; resize: none; min-height: 2.6rem; max-height: 12rem; field-sizing: content;
   padding: .4rem .45rem; background: transparent; border: 0; outline: none; }
 /* empty, the box runs the page's way (dir="auto" alone would set its placeholder left to right) */

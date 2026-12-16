@@ -302,7 +302,10 @@ Its models come from the servers it finds running here, each asked with a short 
 
 - **llamatop**'s gateway (its port and key from llamatop's own settings), with each run's context;
 - **Ollama** (11434), **LM Studio** (1234), **llama-server** (8080);
-- a server of the app's own: `local({ url: "http://127.0.0.1:5000", key })` (`discover: false`: that one only).
+- a server of the app's own: `local({ url: "http://127.0.0.1:5000", key })` (`discover: false`: that one only);
+- with `local({ devices: true, seen: file })`, llamatop on the user's other computers over Tailscale, with no
+  key (llamatop's "Your own devices don't need the key"). Off by default; their models are named with where
+  they run ("Qwen4 · pc"), never picked by default, and the list says when "pc is off".
 
 The model is picked in the panel like the other agents' (`model`: one to start with, its id or
 `"<server>/<id>"`). With no server running, the panel offers it as such.

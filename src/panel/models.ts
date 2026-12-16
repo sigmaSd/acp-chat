@@ -1,6 +1,6 @@
 // The model list (element.ts): a box above the message to search, since an agent can offer dozens (opencode's
 // providers), with "Free only" when the agent says which are free (remembered). ↑ ↓ and Enter pick, Esc
-// closes.
+// closes. The agent's note on the list, if any, ends it (the local agent: "pc is off").
 
 import type { SessionOption } from "../agent.ts";
 import type { Say } from "./types.ts";
@@ -69,6 +69,12 @@ export function openModels(
       const empty = list.appendChild(document.createElement("li"));
       empty.className = "empty";
       empty.textContent = say("noModel");
+    }
+    // why some aren't there ("pc is off"), as the agent says it
+    if (option.note) {
+      const note = list.appendChild(document.createElement("li"));
+      note.className = "note";
+      note.textContent = option.note;
     }
     list.querySelector(".active")?.scrollIntoView({ block: "nearest" });
   };

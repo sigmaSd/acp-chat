@@ -10,14 +10,26 @@
 //   llama-server   127.0.0.1:8080; /props says its context, whether it reads images, and its chat template (how
 //                  its thinking is set: `thinking`).
 //   the app's own  a `url` given to `local()`, before the others.
+//   your devices   with `devices: true` (off by default: some apps promise nothing leaves the computer), llamatop's
+//                  gateway on the user's other computers over Tailscale (@sigmasd/tailnet's `devices`: same
+//                  Tailscale user, not tagged; phones and tablets skipped), asked without a key: llamatop lets
+//                  the user's own devices in with "Your own devices don't need the key". Listed after the ones
+//                  here, as a server named after the device ("pc/Qwen4-35B-A3B").
 //
-// Each is asked with a short timeout, on this computer only (but a `url` given): a server that isn't running
-// costs a refused connection, a few milliseconds. Asking about a model never loads it: llamatop's and
-// llama-server's /props only for a run already loaded (`details` asks when the chat is about to use it).
+// Each is asked with a short timeout, on this computer only (but a `url` given, and the devices): a server that
+// isn't running costs a refused connection, a few milliseconds. Asking about a model never loads it: llamatop's
+// and llama-server's /props only for a run already loaded (`details` asks when the chat is about to use it).
+// Speech models (llamatop's, `meta.kind: "transcribe"`) aren't chat models: left out.
+//
+// Why a device's models aren't there is said in `notes` ("pc is off", the setting to turn on in its llamatop):
+// the devices whose gateway answered once are remembered by name in the `seen` file, so an offline one can be
+// told from a laptop that never ran llamatop.
 
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { cliTailscale, devices as tailnetDevices, type TailscaleRunner } from "@sigmasd/tailnet";
 
 /** A server found: its API (".../v1"), its key if it needs one. */
 export type LocalServer = {
@@ -28,6 +40,8 @@ export type LocalServer = {
   url: string;
   key?: string;
   kind: "openai" | "ollama" | "lmstudio";
+  /** On another of the user's computers, over Tailscale: its name ("pc"). */
+  device?: string;
 };
 
 /** One of a server's models. */
@@ -55,9 +69,26 @@ export type Thinking = { levels: string[]; off: string };
 
 /**
  * What `local()` is given: a server of the app's own and its key; `discover: false` for that server only (no
- * looking for others); how long to wait for each server, in milliseconds.
+ * looking for others on this computer); how long to wait for each server, in milliseconds; `devices: true` to
+ * also ask llamatop on the user's other computers over Tailscale.
  */
-export type LocalOptions = { url?: string; key?: string; discover?: boolean; timeout?: number };
+export type LocalOptions = {
+  url?: string;
+  key?: string;
+  discover?: boolean;
+  timeout?: number;
+  /** Also llamatop's gateway on the user's other computers (Tailscale); off by default. */
+  devices?: boolean;
+  /** The file where the devices whose gateway answered are remembered (names only), to say "pc is off". */
+  seen?: string;
+  /** llamatop's port on the other computers: 9931. */
+  devicePort?: number;
+  /** The `tailscale` command (tests pass a fake). */
+  tailscale?: TailscaleRunner;
+};
+
+/** The models found, and why some a device would have aren't there ("pc is off"). */
+export type Found = { models: LocalModel[]; notes: string[] };
 
 /**
  * llamatop's settings file: Electron's userData for an app named llamatop (LLAMATOP_USERDATA when set, as
@@ -132,11 +163,89 @@ export async function servers(options: LocalOptions = {}): Promise<LocalServer[]
 
 /** Every model of every server running (of `among`: `servers(options)`), the app's own server's first. */
 export async function findModels(options: LocalOptions = {}, among?: LocalServer[]): Promise<LocalModel[]> {
+  return (await findLocal(options, among)).models;
+}
+
+/** As `findModels`, with the notes on the devices whose models aren't there. */
+export async function findLocal(options: LocalOptions = {}, among?: LocalServer[]): Promise<Found> {
   const timeout = options.timeout ?? 1500;
-  const found = await Promise.all(
-    (among ?? (await servers(options))).map((server) => modelsOf(server, timeout).catch(() => [])),
+  const [found, away] = await Promise.all([
+    Promise.all(
+      (among ?? (await servers(options))).map((server) => modelsOf(server, timeout).catch(() => [])),
+    ),
+    options.devices ? onDevices(options, timeout) : { models: [], notes: [] },
+  ]);
+  return { models: [...found.flat(), ...away.models], notes: away.notes };
+}
+
+/** Tailscale's names for the systems of phones and tablets: no llamatop there. */
+const HANDHELD = /^(android|ios|ipados)$/i;
+
+/** The devices remembered as having run llamatop. */
+function readSeen(file: string | undefined): Set<string> {
+  if (!file) return new Set();
+  try {
+    const names = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return new Set(
+      Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [],
+    );
+  } catch {
+    return new Set(); // none yet
+  }
+}
+
+function writeSeen(file: string | undefined, names: Set<string>): void {
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${JSON.stringify([...names].sort())}\n`);
+  } catch {
+    // not worth failing a model list for: "off" is said only from the next time it's seen
+  }
+}
+
+/** llamatop's gateway on each of the user's other computers: their models, and why some aren't there. */
+async function onDevices(options: LocalOptions, timeout: number): Promise<Found> {
+  const all = (await tailnetDevices(options.tailscale ?? cliTailscale))
+    .filter((device) => !HANDHELD.test(device.os) && device.ips.length > 0)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  if (all.length === 0) return { models: [], notes: [] };
+  const seen = readSeen(options.seen);
+  const before = seen.size;
+  const port = options.devicePort ?? 9931;
+  const each = await Promise.all(
+    all.map(async (device): Promise<Found> => {
+      if (!device.online)
+        return { models: [], notes: seen.has(device.name) ? [`${device.name} is off`] : [] };
+      const ip = device.ips[0];
+      const server: LocalServer = {
+        name: device.name,
+        label: device.name,
+        url: `http://${ip.includes(":") ? `[${ip}]` : ip}:${port}/v1`,
+        kind: "openai",
+        device: device.name,
+      };
+      try {
+        const models = await modelsOf(server, timeout);
+        seen.add(device.name);
+        return { models, notes: [] };
+      } catch (failure) {
+        if ((failure as HttpError).status === 401) {
+          seen.add(device.name);
+          return {
+            models: [],
+            notes: [`Turn on "Your own devices don't need the key" in ${device.name}'s llamatop`],
+          };
+        }
+        return {
+          models: [],
+          notes: seen.has(device.name) ? [`llamatop isn't answering on ${device.name}`] : [],
+        };
+      }
+    }),
   );
-  return found.flat();
+  if (seen.size !== before) writeSeen(options.seen, seen);
+  return { models: each.flatMap((found) => found.models), notes: each.flatMap((found) => found.notes) };
 }
 
 function headers(server: LocalServer): Record<string, string> {
@@ -150,13 +259,22 @@ async function getJson(url: string, server: LocalServer, timeout: number, body?:
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(timeout),
   });
-  if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
+  if (!response.ok) throw new HttpError(response.status, `${url}: ${response.status} ${response.statusText}`);
   return response.json();
+}
+
+/** A server's answer that isn't OK, with its status (a gateway wanting its key: 401). */
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
 
 type ListedModel = {
   id?: unknown;
-  meta?: { n_ctx?: unknown; ready?: unknown };
+  meta?: { n_ctx?: unknown; ready?: unknown; kind?: unknown };
   status?: { value?: unknown };
 };
 
@@ -167,6 +285,8 @@ async function modelsOf(server: LocalServer, timeout: number): Promise<LocalMode
   const models = await Promise.all(
     listed.map(async (entry): Promise<LocalModel | null> => {
       if (typeof entry?.id !== "string") return null;
+      // llamatop's speech model: it writes down recordings, it doesn't chat
+      if (entry.meta?.kind === "transcribe") return null;
       const model: LocalModel = { value: `${server.name}/${entry.id}`, id: entry.id, server };
       if (typeof entry.meta?.n_ctx === "number" && entry.meta.n_ctx > 0) model.ctx = entry.meta.n_ctx;
       if (typeof entry.meta?.ready === "boolean") model.ready = entry.meta.ready;

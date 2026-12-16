@@ -50,6 +50,8 @@ export type SessionOption = {
   category: string;
   current: string;
   values: { value: string; name: string; description?: string; free?: boolean; images?: boolean }[];
+  /** What the agent says of the setting as a whole (the local agent: why some models aren't there). */
+  note?: string;
 };
 
 /** What an agent knows of one of its models beyond its name: whether it costs nothing, whether it reads images. */
@@ -608,6 +610,7 @@ export class Session {
 type RawOption = {
   id?: string;
   name?: string;
+  description?: unknown;
   category?: string;
   type?: string;
   currentValue?: unknown;
@@ -634,6 +637,7 @@ function parseOptions(raw: unknown[] | undefined): SessionOption[] {
       category: item.category ?? "",
       current: item.currentValue,
       values,
+      ...(typeof item.description === "string" && item.description ? { note: item.description } : {}),
     });
   }
   return options;

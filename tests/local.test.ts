@@ -3,7 +3,7 @@
 // loop, broken calls, the policy, cancel, the context kept in bounds, images; and finding the servers
 // (src/local-models.ts).
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, expect, test } from "vite-plus/test";
 import { Agent, type ChatEvent, type Setup, type StartOptions } from "../src/agent.ts";
 import { local, type AgentOptions } from "../src/agents.ts";
-import { findModels, servers, thinking, type LocalServer } from "../src/local-models.ts";
+import { findLocal, findModels, servers, thinking, type LocalServer } from "../src/local-models.ts";
 import { chatServer } from "../src/server.ts";
 import { fakeOpenAI, type FakeServer, type Reply } from "./_fake-openai.ts";
 
@@ -559,3 +559,188 @@ test("the spec: run on Node, nothing to install; offered while a server runs, it
     await fake.close();
   }
 });
+
+// ---- the user's other computers, over Tailscale: a fake `tailscale` and fake gateways on 127.0.0.1 ----
+
+const ME = 7953;
+/** `tailscale status --json` with these peers (name → online, user, OS), all at 127.0.0.1. */
+function tailnetStatus(peers: Record<string, { online: boolean; user?: number; os?: string }>): string {
+  return JSON.stringify({
+    BackendState: "Running",
+    Self: { DNSName: "laptop.tail1.ts.net.", TailscaleIPs: ["100.64.0.1"], UserID: ME },
+    Peer: Object.fromEntries(
+      Object.entries(peers).map(([name, peer]) => [
+        name,
+        {
+          DNSName: `${name}.tail1.ts.net.`,
+          TailscaleIPs: ["127.0.0.1"],
+          UserID: peer.user ?? ME,
+          OS: peer.os ?? "linux",
+          Online: peer.online,
+        },
+      ]),
+    ),
+  });
+}
+
+/** A llamatop gateway on another computer: its runs and speech model, or 401 when it wants the key. */
+async function gatewayOn(answer: 200 | 401 = 200) {
+  const keys: (string | undefined)[] = [];
+  const srv = createServer((req, res) => {
+    keys.push(req.headers.authorization);
+    if (answer === 401) {
+      res.writeHead(401, { "content-type": "application/json" });
+      return res.end('{"error":{"message":"wrong or missing API key"}}');
+    }
+    if (req.url === "/v1/models") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(
+        JSON.stringify({
+          data: [
+            { id: "Qwen4-35B-A3B", meta: { kind: "chat", ready: false, n_ctx: 32768 } },
+            { id: "cohere-transcribe", meta: { kind: "transcribe", ready: true } },
+          ],
+        }),
+      );
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((done) => srv.listen(0, "127.0.0.1", () => done()));
+  return {
+    port: (srv.address() as AddressInfo).port,
+    keys,
+    close: () => new Promise<void>((done) => srv.close(() => done())),
+  };
+}
+
+test("devices: llamatop on your other computers, no key sent, its speech model left out; off ones said when seen before", async () => {
+  const pc = await gatewayOn();
+  const office = await gatewayOn(401);
+  const seen = join(home, "devices-1", "seen.json");
+  mkdirSync(join(home, "devices-1"));
+  writeFileSync(seen, JSON.stringify(["old-pc"]));
+  // every peer at 127.0.0.1: the port tells pc's gateway from the office's
+  let port = pc.port;
+  const asked: string[][] = [];
+  const tailscale = (args: string[]) => {
+    asked.push(args);
+    return Promise.resolve(
+      tailnetStatus({
+        pc: { online: true },
+        "old-pc": { online: false },
+        "never-ran-it": { online: false },
+        "redmi-14c": { online: true, os: "android" },
+        "friends-pc": { online: true, user: 42 },
+      }),
+    );
+  };
+  try {
+    const found = await findLocal({ discover: false, devices: true, seen, devicePort: port, tailscale });
+    expect(
+      found.models.map((model) => [model.value, model.server.device, model.ctx, model.server.key]),
+    ).toEqual([["pc/Qwen4-35B-A3B", "pc", 32768, undefined]]);
+    expect(found.notes).toEqual(["old-pc is off"]);
+    expect(pc.keys).toEqual([undefined]); // asked once (/v1/models; the run isn't loaded: no /props), no key
+    expect(JSON.parse(readFileSync(seen, "utf8"))).toEqual(["old-pc", "pc"]);
+
+    // a gateway that wants the key says which setting to turn on
+    port = office.port;
+    const keyed = await findLocal({ discover: false, devices: true, seen, devicePort: port, tailscale });
+    expect(keyed.notes).toEqual([
+      "old-pc is off",
+      "Turn on \"Your own devices don't need the key\" in pc's llamatop",
+    ]);
+
+    // off by default: Tailscale isn't even asked
+    asked.length = 0;
+    expect(await findLocal({ discover: false, devicePort: port, tailscale })).toEqual({
+      models: [],
+      notes: [],
+    });
+    expect(asked).toEqual([]);
+    // no Tailscale: as before
+    const none = await findLocal({
+      discover: false,
+      devices: true,
+      seen,
+      tailscale: () => Promise.reject(new Error("tailscale: not found")),
+    });
+    expect(none).toEqual({ models: [], notes: [] });
+  } finally {
+    await Promise.all([pc.close(), office.close()]);
+  }
+});
+
+test("discovery: a server's speech model isn't offered as a chat model", async () => {
+  const fake = await fakeOpenAI({
+    routes: {
+      "GET /v1/models": () => ({
+        data: [
+          { id: "A", meta: { ready: false } },
+          { id: "whisper", meta: { kind: "transcribe", ready: true } },
+        ],
+      }),
+    },
+  });
+  try {
+    const found = await findModels({}, [
+      { name: "llamatop", label: "llamatop", url: `${fake.url}/v1`, kind: "openai" },
+    ]);
+    expect(found.map((model) => model.value)).toEqual(["llamatop/A"]);
+  } finally {
+    await fake.close();
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "local: with devices, a new chat starts on this computer's model; the PC's is named with where it runs, and its going away is said",
+  async () => {
+    const here = await server(() => ({ deltas: [{ content: "here" }] }));
+    const pc = await fakeOpenAI({
+      reply: () => ({ deltas: [{ content: "from the pc" }] }),
+      routes: { "GET /v1/models": () => ({ data: [{ id: "Big", meta: { ready: true, n_ctx: 32768 } }] }) },
+    });
+    // a fake `tailscale` command on the PATH, as the agent's own process finds it
+    const bin = join(home, "bin");
+    mkdirSync(bin, { recursive: true });
+    const status = join(home, "status.json");
+    writeFileSync(status, tailnetStatus({ pc: { online: true }, laptop2: { online: false } }));
+    writeFileSync(join(bin, "tailscale"), `#!/bin/sh\ncat "${status}"\n`, { mode: 0o755 });
+    const saved = { path: process.env.PATH, port: process.env.ACP_CHAT_LOCAL_DEVICE_PORT };
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    process.env.ACP_CHAT_LOCAL_DEVICE_PORT = new URL(pc.url).port;
+    const seen = join(home, "devices-2.json");
+    writeFileSync(seen, JSON.stringify(["laptop2"]));
+    const agent = await start(here, {}, { devices: true, seen });
+    try {
+      const session = await agent.newSession();
+      expect(session.options[0]).toMatchObject({
+        current: "server/fake",
+        values: [
+          { value: "server/fake", name: "fake" },
+          { value: "pc/Big", name: "Big · pc", description: "pc" },
+        ],
+        note: "laptop2 is off",
+      });
+      await session.setOption("model", "pc/Big");
+      const events = await collect(session.prompt("hi"));
+      expect(events.filter((event) => event.type === "text").map((event) => event.text)).toEqual([
+        "from the pc",
+      ]);
+      expect(pc.requests).toHaveLength(1);
+
+      // the PC goes away mid-chat: said, and the chat goes on with this computer's model
+      await pc.close();
+      await expect(collect(session.prompt("again"))).rejects.toThrow(/pc isn't answering \(is it off\?\)/);
+      expect(session.options[0]).toMatchObject({ current: "server/fake" });
+      expect(session.options[0]!.values.map((value) => value.value)).toEqual(["server/fake"]);
+    } finally {
+      process.env.PATH = saved.path;
+      if (saved.port === undefined) delete process.env.ACP_CHAT_LOCAL_DEVICE_PORT;
+      else process.env.ACP_CHAT_LOCAL_DEVICE_PORT = saved.port;
+      await agent.close();
+      await here.close();
+    }
+  },
+);

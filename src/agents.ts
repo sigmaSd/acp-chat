@@ -98,6 +98,13 @@ export type AgentOptions = {
   key?: string;
   /** local: false to use `url` only, without looking for the servers running here. */
   discover?: boolean;
+  /**
+   * local: also llamatop on the user's other computers, over Tailscale (src/local-models.ts). Off by default:
+   * an app that says nothing leaves the computer must change its words first.
+   */
+  devices?: boolean;
+  /** local, with `devices`: a file to remember the computers that ran llamatop, to say "pc is off". */
+  seen?: string;
 };
 
 /** Where to get each agent's program. */
@@ -405,13 +412,19 @@ type OpencodeModel = {
 
 /**
  * acp-chat's own agent, for the models running on this computer: llamatop's gateway, llama-server, Ollama, LM
- * Studio, and the app's own `url`. It runs on `node` (in Electron, its own executable as Node) with the script
+ * Studio, and the app's own `url`; with `devices`, llamatop on the user's other computers too. It runs on `node` (in Electron, its own executable as Node) with the script
  * inside this package, or `adapter`, a copy of dist/local-agent.mjs that an app bundling acp-chat ships. Nothing
  * to install: it's offered when a server is running. `model`: a model's id, or "<server>/<id>".
  */
 export function local(options: AgentOptions = {}): AgentSpec {
   const node = options.node ?? process.execPath;
-  const found = { url: options.url, key: options.key, discover: options.discover };
+  const found = {
+    url: options.url,
+    key: options.key,
+    discover: options.discover,
+    devices: options.devices,
+    seen: options.seen,
+  };
   return {
     id: "local",
     label: "Local",
@@ -432,6 +445,8 @@ export function local(options: AgentOptions = {}): AgentSpec {
         ...(options.key ? { ACP_CHAT_LOCAL_KEY: options.key } : {}),
         ...(options.model ? { ACP_CHAT_LOCAL_MODEL: options.model } : {}),
         ...(options.discover === false ? { ACP_CHAT_LOCAL_DISCOVER: "0" } : {}),
+        ...(options.devices ? { ACP_CHAT_LOCAL_DEVICES: "1" } : {}),
+        ...(options.devices && options.seen ? { ACP_CHAT_LOCAL_SEEN: options.seen } : {}),
         // Electron's executable is Node only when told so
         ...(process.versions.electron && node === process.execPath ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
       },
