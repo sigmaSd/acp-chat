@@ -4,7 +4,9 @@ The `local` agent finds model servers on 127.0.0.1 only, and reads llamatop's ke
 file on the same computer. hifz, digest and medstation should also reach the models llamatop runs on the
 user's main PC, over Tailscale (medstation on an office PC, digest on a laptop without a GPU), with nothing to
 type. Proposed on 2026-12-10, rewritten the same day: the first version (an address and key form, a settings
-file, the key encrypted with safeStorage) is replaced by finding the PC through Tailscale. Not built yet.
+file, the key encrypted with safeStorage) is replaced by finding the PC through Tailscale. Built on 2026-12-16
+(the model list, the notes, hifz, digest, medstation; the typed address "when finding fails" is not), with
+voice below; not tried between two computers yet.
 
 **Needs first:** `@sigmasd/tailnet` ([helix-top's plan](../../../helix-top/docs/plans/tailnet-package.md)) and
 llamatop's "Your own devices don't need the key" ([llamatop's plan](../../../llamatop/docs/plans/own-devices.md)).
