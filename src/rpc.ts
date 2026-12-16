@@ -51,6 +51,11 @@ export class RpcPeer {
     if (!this.#closed) this.#send({ method, params });
   }
 
+  /** Whether the connection is over (the other side closed it, or `close` was called). */
+  get closed(): boolean {
+    return this.#closed !== null;
+  }
+
   /** Fails every request still waiting; later ones fail at once. */
   close(reason: Error): void {
     if (this.#closed) return;

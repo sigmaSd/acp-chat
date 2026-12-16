@@ -416,9 +416,12 @@ export class Agent {
     return this.#sessions.size;
   }
 
-  /** False once the agent process has exited (crashed, killed or closed). */
+  /**
+   * False once the agent process has exited (crashed, killed or closed), or its output has closed: that comes
+   * before Node reports the exit, and a request sent in between would only fail.
+   */
   get running(): boolean {
-    return this.#process.exitCode === null && this.#process.signalCode === null;
+    return !this.#peer.closed && this.#process.exitCode === null && this.#process.signalCode === null;
   }
 
   /** Stops the agent process; resolves once it has exited (killed outright if it takes over 5 s). */
