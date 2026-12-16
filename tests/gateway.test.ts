@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import type { AgentSpec, Setup } from "../src/agent.ts";
 import { gateway, type Gateway, type GatewayOptions } from "../src/gateway.ts";
-import type { TailscaleRunner } from "../src/tailnet.ts";
+import type { TailscaleRunner } from "@sigmasd/tailnet";
 
 const fakeAgent = new URL("./_fake-agent.ts", import.meta.url).pathname;
 const cwd = new URL(".", import.meta.url).pathname;

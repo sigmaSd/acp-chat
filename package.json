@@ -59,6 +59,9 @@
   "scripts": {
     "prepack": "vp pack && node tools/embed-element.ts"
   },
+  "dependencies": {
+    "@sigmasd/tailnet": "link:../tailnet"
+  },
   "devDependencies": {
     "@types/node": "^26.6.11",
     "happy-dom": "^21.0.4",

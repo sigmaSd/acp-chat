@@ -51,7 +51,7 @@ export {
   installAdapters,
 } from "./gateway-adapters.ts";
 export type { AdapterInfo, AgentStatus, GatewayAgentsOptions, InstallOptions } from "./gateway-adapters.ts";
-export type { TailscaleRunner } from "./tailnet.ts";
+export type { TailscaleRunner } from "@sigmasd/tailnet";
 export { AnswerRecord, ChatStore, inOrder, replay, summary } from "./store.ts";
 export type {
   About,

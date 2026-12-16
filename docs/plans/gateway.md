@@ -225,8 +225,9 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
 
 ## Still to do
 
-- **`@sigmasd/tailnet`:** move src/tailnet.ts into the package when it exists (helix-top's plan), and use its
-  `listen`.
+- **`@sigmasd/tailnet`:** done 2026-12-16, src/tailnet.ts replaced by the package's `self`, `Peers` and
+  `tailnetHosts` (linked from ../tailnet until it's on npm). The listener stays the gateway's own: one port for
+  127.0.0.1 and the tailnet, and OpenAI-style errors, which the package's `listen` doesn't give.
 - **By hand, on the phone:** Llama Chat on the phone with Claude over the tailnet, a reminder made through the
   phone's tool, a confirm card left for two minutes.
 - **Codex and opencode with a tool list that changes:** checked with Claude only.

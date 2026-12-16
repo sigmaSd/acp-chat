@@ -73,7 +73,13 @@ import {
   type SessionExtras,
   type SessionOption,
 } from "./agent.ts";
-import { cliTailscale, Peers, tailnetHosts, tailnetSelf, type TailscaleRunner } from "./tailnet.ts";
+import {
+  cliTailscale,
+  Peers,
+  self as tailnetSelf,
+  tailnetHosts,
+  type TailscaleRunner,
+} from "@sigmasd/tailnet";
 
 export type GatewayOptions = {
   /** The agents served (src/agents.ts: claude(), codex(), opencode()); those not installed aren't listed. */
@@ -1497,7 +1503,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     try {
       const self = await tailnetSelf(run);
       const peers = new Peers(run, self.user);
-      const hosts = tailnetHosts(self, port);
+      const hosts = tailnetHosts(self, port).map((host) => host.toLowerCase());
       const started: Server[] = [];
       try {
         for (const ip of self.ips) {

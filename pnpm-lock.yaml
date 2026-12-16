@@ -193,6 +193,10 @@ overrides:
 importers:
 
   .:
+    dependencies:
+      '@sigmasd/tailnet':
+        specifier: link:../tailnet
+        version: link:../tailnet
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
