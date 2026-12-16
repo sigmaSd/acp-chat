@@ -4,9 +4,10 @@
 // docs/plans/gateway.md.
 //
 //   GET  /v1/models              one model per agent installed (`claude`, `codex`, `opencode`), and each
-//                                agent's own models (`claude/sonnet`), all ready; each with its efforts, where
-//                                known, as llama-server's /props says a model's: `chat_template_caps:
-//                                {reasoning_effort_levels: [...]}` (the agent's own values, in its order)
+//                                agent's own models (`claude/sonnet`, `opencode/<provider>/<model>`), all
+//                                ready, `meta.agent` the agent's id; `meta.efforts` a model's effort levels,
+//                                least to most (the agent's own values, its "default" left out), where known
+//                                and it has any
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
 //                                calls to the client's tools as `tool_calls`; `reasoning_effort` sets the
@@ -1219,10 +1220,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   }
 
   function models(): unknown[] {
-    // the efforts as llama-server's /props says a model's
-    const caps = (spec: AgentSpec, model: string) => {
-      const levels = saved.levels[spec.id]?.[model];
-      return levels ? { chat_template_caps: { reasoning_effort_levels: levels } } : {};
+    const efforts = (spec: AgentSpec, model: string) => {
+      const levels = ordered(saved.levels[spec.id]?.[model] ?? []);
+      return levels.length > 0 ? { efforts: levels } : {};
     };
     return installed.flatMap((spec) => [
       {
@@ -1230,16 +1230,14 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         object: "model",
         created: 0,
         owned_by: "acp-gateway",
-        meta: { kind: "chat", ready: true, name: spec.label },
-        ...caps(spec, ""),
+        meta: { kind: "chat", ready: true, name: spec.label, agent: spec.id, ...efforts(spec, "") },
       },
       ...(saved.models[spec.id] ?? []).map((value) => ({
         id: `${spec.id}/${value}`,
         object: "model",
         created: 0,
         owned_by: "acp-gateway",
-        meta: { kind: "chat", ready: true },
-        ...caps(spec, value),
+        meta: { kind: "chat", ready: true, agent: spec.id, ...efforts(spec, value) },
       })),
     ]);
   }
@@ -1776,12 +1774,25 @@ function effortOf(options: SessionOption[]): SessionOption | undefined {
   return options.find((candidate) => candidate.category === "thought_level");
 }
 
+/** Efforts as an OpenAI-style client knows them, least to most; others after, as the agent gave them. */
+const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+/** An agent's efforts, least to most, without its "default" (a request without one gets the session's own). */
+function ordered(levels: string[]): string[] {
+  const rank = (level: string) => {
+    const at = EFFORTS.indexOf(level);
+    return at < 0 ? EFFORTS.length : at;
+  };
+  return levels.filter((level) => level !== "default").sort((a, b) => rank(a) - rank(b));
+}
+
 /** Why an effort is refused: the ones there are. */
 function refusedEffort(spec: AgentSpec, model: string | undefined, effort: string, levels: string[]): string {
   const which = model ? `${spec.label}'s ${model}` : spec.label;
-  return levels.length === 0
+  const known = ordered(levels);
+  return known.length === 0
     ? `${which} has no effort setting ("reasoning_effort": "${effort}")`
-    : `no effort "${effort}" for ${which}: ${levels.join(", ")}`;
+    : `no effort "${effort}" for ${which}: ${known.join(", ")}`;
 }
 
 function sameList(a: string[], b: string[]): boolean {

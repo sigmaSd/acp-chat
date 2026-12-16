@@ -72,12 +72,13 @@ function configOptions(sessionId: string) {
       category: "thought_level",
       type: "select",
       currentValue: current.effort,
-      // like opencode: what efforts there are depends on the model
+      // like opencode: what efforts there are depends on the model, in no order, with a "default"
       options:
         current.model === "large"
           ? [
-              { value: "low", name: "Low" },
               { value: "high", name: "High" },
+              { value: "low", name: "Low" },
+              { value: "default", name: "Default" },
             ]
           : [{ value: "low", name: "Low" }],
     },

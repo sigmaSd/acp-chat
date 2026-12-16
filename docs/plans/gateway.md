@@ -209,8 +209,9 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
 
 - **Models and efforts (2026-12-16):** each agent is asked for its models when it's added (a session
   opened, each model set in turn, closed; no prompt), so the first /v1/models has `claude/opus` and the rest;
-  each model's efforts as llama-server's /props says them (`chat_template_caps.reasoning_effort_levels`, the
-  agent's own values: they differ by model, e.g. Claude's haiku-4-5 has none). `reasoning_effort` sets the
+  each model's efforts as `meta.efforts`, least to most, without the agent's "default" (Llama Chat's choice, so
+  llamatop can say its runs' efforts in the same place; they differ by model, e.g. Claude's haiku-4-5 has
+  none), and `meta.agent` the agent's id. `reasoning_effort` sets the
   session's thought_level option; left out, the session keeps the one it opened with; an unknown one is a 400
   naming the levels. `setAgents()` serves agents whose adapters came after the start (Llama Chat's "Get the
   adapters" listed only opencode until a restart).
