@@ -103,6 +103,23 @@ test("remote speech: the PC's speech model writes it down, sent as a recording w
   }
 });
 
+test("remote speech: a computer named by the app (a phone's: no tailscale command), none while it's not set", async () => {
+  const pc = await gateway();
+  try {
+    const transcribe = remote(undefined, {
+      port: pc.port,
+      computer: () => "http://127.0.0.1/",
+      tailscale: () => Promise.reject(new Error("no tailscale command here")),
+    });
+    expect(await transcribe(audio, "audio/webm", { language: "ar" })).toBe("hello from the pc");
+    expect(pc.heard.map((h) => h.model)).toEqual(["cohere-transcribe"]);
+  } finally {
+    await pc.close();
+  }
+  const none = remote(undefined, { computer: () => null });
+  await expect(none(audio, "audio/webm")).rejects.toThrow(/no speech model/);
+});
+
 test("remote speech: the PC failing, slow or gone, this computer writes it down and says which didn't", async () => {
   const failing = await gateway({ status: 422 });
   const slow = await gateway({ slow: true });

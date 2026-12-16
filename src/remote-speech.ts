@@ -7,6 +7,9 @@
 //
 //   chatServer({ …, transcribe: remote(speech({ languageModels: … })) });
 //
+// An app where there's no `tailscale` command (a phone's: nodeapk) names the computer instead (`computer`: its
+// address, "http://pc", or null while none is set), and that one is asked.
+//
 // When that computer is off, doesn't answer in time, or fails, the engine given (transcribe.cpp here,
 // src/speech.ts) writes it down instead, and the answer says so (`fellBack`: the computer that didn't), which
 // the panel shows; with none given, the error is the answer. Where it went is said only then.
@@ -19,6 +22,11 @@ export type RemoteSpeechOptions = {
   port?: number;
   /** How long the other computer may take to write a recording down before this one does (ms): 30 000. */
   timeout?: number;
+  /**
+   * The computer to ask, instead of looking on Tailscale: its address ("http://pc", no port), or null while
+   * there's none (then `fallback`, if any). Asked again each time it's needed: it can change.
+   */
+  computer?: () => string | null;
   /** The `tailscale` command (tests pass a fake). */
   tailscale?: TailscaleRunner;
   log?: (line: string) => void;
@@ -46,13 +54,20 @@ export function remote(
   async function find(): Promise<Found | null> {
     if (found && Date.now() - found.at < KEEP) return found.target;
     found = null;
-    const candidates = (await devices(run))
-      .filter((d) => d.online && !HANDHELD.test(d.os) && d.ips.length > 0)
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const candidates: { name: string; base: string }[] = options.computer
+      ? [options.computer()].flatMap((at) =>
+          at ? [{ name: new URL(at).hostname, base: at.replace(/\/+$/, "") }] : [],
+        )
+      : (await devices(run))
+          .filter((d) => d.online && !HANDHELD.test(d.os) && d.ips.length > 0)
+          .sort((a, b) => a.name.localeCompare(b.name))
+          .map((d) => {
+            const ip = d.ips[0]!;
+            return { name: d.name, base: `http://${ip.includes(":") ? `[${ip}]` : ip}` };
+          });
     const each = await Promise.all(
       candidates.map(async (d): Promise<Found | null> => {
-        const ip = d.ips[0]!;
-        const url = `http://${ip.includes(":") ? `[${ip}]` : ip}:${port}/v1`;
+        const url = `${d.base}:${port}/v1`;
         try {
           const response = await fetch(`${url}/models`, { signal: AbortSignal.timeout(1500) });
           if (!response.ok) return null;
