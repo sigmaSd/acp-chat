@@ -4,10 +4,13 @@
 // docs/plans/gateway.md.
 //
 //   GET  /v1/models              one model per agent installed (`claude`, `codex`, `opencode`), and each
-//                                agent's own models (`claude/sonnet`) once a session has listed them, all ready
+//                                agent's own models (`claude/sonnet`), all ready; each with its efforts, where
+//                                known, as llama-server's /props says a model's: `chat_template_caps:
+//                                {reasoning_effort_levels: [...]}` (the agent's own values, in its order)
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
-//                                calls to the client's tools as `tool_calls`
+//                                calls to the client's tools as `tool_calls`; `reasoning_effort` sets the
+//                                model's effort (its thought_level option), one of the levels listed
 //   POST /v1/conversations/<id>/cancel   stops the turn of the conversation with that x-conversation id
 //   GET  /health
 //
@@ -17,6 +20,12 @@
 // assistant message); a conversation the session didn't see (a rewind, an edited message, a chat from
 // before) starts a new session with the conversation so far given as text. The request's system message is the
 // session's instructions. `x-one-shot: 1` (a chat title, a rewrite) runs in a session closed at the end.
+// Without `reasoning_effort`, a session keeps the effort it opened with (the agent's default).
+//
+// Models. Each agent is asked for its models and each one's efforts when it's added (at the start, or by
+// `setAgents`): a session opened, each model set in turn, closed, nothing sent to a model. The lists are kept in
+// the state file, and brought up to date by each session; /v1/models waits a little (15 s at most) for an agent
+// being asked the first time.
 // Sessions idle for 30 minutes are closed; a conversation with an id is picked up again later by the agent
 // (ACP's session/resume) from the state file, which keeps each id's session.
 //
@@ -57,6 +66,7 @@ import {
   type Image,
   type Session,
   type SessionExtras,
+  type SessionOption,
 } from "./agent.ts";
 import { cliTailscale, Peers, tailnetHosts, tailnetSelf, type TailscaleRunner } from "./tailnet.ts";
 
@@ -95,6 +105,8 @@ export type GatewayOptions = {
   startLimitMs?: number;
   /** How long opening a session may take (session/new, session/resume): 2 minutes. */
   openLimitMs?: number;
+  /** Ask each agent for its models and their efforts when it's added (true): see the header. */
+  listModels?: boolean;
 };
 
 export type Gateway = {
@@ -113,6 +125,12 @@ export type Gateway = {
    * stopped and the agent cancels. Resolves once the turn is over: true, or false when it had none running.
    */
   cancel(conversation: string): Promise<boolean>;
+  /**
+   * The agents served from now on (an app gives gatewayAgents() again once the adapters are installed): those
+   * new or changed are listed, those gone aren't (their sessions end when idle). Resolves once the new ones
+   * have said their models and efforts (or failed to).
+   */
+  setAgents(agents: AgentSpec[]): Promise<void>;
   /** Stops listening, ends the turns under way and stops the agents; resolves once their processes are gone. */
   close(): Promise<void>;
 };
@@ -138,6 +156,8 @@ const BATCH_MS = 100;
 const OPEN_LIMIT_MS = 2 * 60_000;
 /** How long a prompt waits for the agent to list the client's tools again, told they changed. */
 const RELIST_WAIT_MS = 2000;
+/** How long /v1/models waits for agents being asked for their models. */
+const LIST_WAIT_MS = 15_000;
 const HOLD_MS: Record<string, number> = { default: 5 * 60_000, codex: 290_000 };
 /** Claude's wait for an MCP tool (60 s by default): past the hold, so the gateway's answer comes first. */
 const CLAUDE_TOOL_TIMEOUT_MS = 6 * 60_000;
@@ -274,6 +294,8 @@ type Conversation = {
   notes: string[];
   /** Closed after its turn (x-one-shot). */
   oneShot: boolean;
+  /** The effort it opened with (the agent's default): what a request without `reasoning_effort` gets. */
+  effort: string | undefined;
 };
 
 type Runner = {
@@ -292,6 +314,8 @@ type Saved = {
     { agent: string; session: string; system: string; typed: string[]; used: number }
   >;
   models: Record<string, string[]>;
+  /** Each agent's efforts by model ("": the model a session opens with); [] when it has none. */
+  levels: Record<string, Record<string, string[]>>;
 };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -305,7 +329,12 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const holds = { ...HOLD_MS, ...options.holdMs };
   const openLimitMs = options.openLimitMs ?? OPEN_LIMIT_MS;
   // findBin gives back the bare name when it found nothing
-  const installed = options.agents.filter((spec) => isAbsolute(spec.command));
+  let installed = options.agents.filter((spec) => isAbsolute(spec.command));
+  const listModels = options.listModels ?? true;
+  /** Agents being asked for their models and efforts, with none known before, by id: /v1/models waits. */
+  const listing = new Map<string, Promise<void>>();
+  /** Agents being asked: `close` waits for them. */
+  const asking = new Set<Promise<void>>();
   const runners = new Map<string, Runner>();
   const conversations = new Set<Conversation>();
   /**
@@ -560,6 +589,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       late: new Map(),
       notes: [],
       oneShot,
+      effort: effortOf(session.options)?.current,
     });
     const endpoint: Endpoint = { token, tools, streams: new Set() };
     if (tools.length > 0) endpoints.set(key, endpoint);
@@ -618,20 +648,137 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   const sweep = setInterval(prune, Math.min(idleMs, 60_000));
   sweep.unref();
 
-  /** The model asked for (`claude/sonnet`'s "sonnet"), set on the session if it's another. */
-  async function useModel(conversation: Conversation, model: string | undefined): Promise<void> {
-    const option = conversation.session.options.find((candidate) => candidate.category === "model");
+  /**
+   * What a session's options say of its agent's models: the list, and the efforts of the one it's on (also as
+   * the agent's default, `opened`). True when that's news (then the caller saves).
+   */
+  function learn(spec: AgentSpec, options: SessionOption[], opened: boolean): boolean {
+    const option = options.find((candidate) => candidate.category === "model");
+    const efforts = (effortOf(options)?.values ?? []).map((value) => value.value);
+    const levels = (saved.levels[spec.id] ??= {});
+    let news = false;
+    const keep = (model: string) => {
+      if (sameList(levels[model] ?? ["?"], efforts)) return;
+      levels[model] = efforts;
+      news = true;
+    };
     if (option) {
       const values = option.values.map((value) => value.value);
-      if (!sameList(saved.models[conversation.spec.id] ?? [], values)) {
-        saved.models[conversation.spec.id] = values;
-        save();
+      if (!sameList(saved.models[spec.id] ?? [], values)) {
+        saved.models[spec.id] = values;
+        news = true;
       }
+      if (option.current) keep(option.current);
     }
+    if (opened) keep("");
+    return news;
+  }
+
+  /** The model asked for (`claude/sonnet`'s "sonnet"), set on the session if it's another. */
+  async function useModel(conversation: Conversation, model: string | undefined): Promise<void> {
+    const { spec, session } = conversation;
+    if (learn(spec, session.options, false)) save();
+    const option = session.options.find((candidate) => candidate.category === "model");
     if (model === undefined || option?.current === model) return;
     if (!option || !option.values.some((value) => value.value === model))
-      throw new GatewayError(404, `${conversation.spec.label} has no model "${model}"`);
-    await conversation.session.setOption(option.id, model);
+      throw new GatewayError(404, `${spec.label} has no model "${model}"`);
+    await session.setOption(option.id, model);
+    if (learn(spec, session.options, false)) save();
+  }
+
+  /** The effort asked for (`reasoning_effort`), or the one the session opened with, set if it's another. */
+  async function useEffort(conversation: Conversation, effort: string | undefined): Promise<void> {
+    const { spec, session } = conversation;
+    const option = effortOf(session.options);
+    const wanted = effort ?? conversation.effort;
+    if (wanted === undefined || option?.current === wanted) return;
+    const values = option?.values.map((value) => value.value) ?? [];
+    if (!values.includes(wanted)) {
+      // the default, not offered by the model the session is on now: left as it is
+      if (effort === undefined) return;
+      const model = session.options.find((candidate) => candidate.category === "model")?.current;
+      throw new GatewayError(400, refusedEffort(spec, model, effort, values));
+    }
+    await session.setOption(option!.id, wanted);
+  }
+
+  /**
+   * Asks an agent for its models and their efforts: a session opened, each model set in turn, closed; nothing
+   * sent to a model. Resolves once it's done (or failed).
+   */
+  function ask(spec: AgentSpec): Promise<void> {
+    const runner = runnerFor(spec);
+    runner.waiting++;
+    const done: Promise<void> = (async () => {
+      const agent = await agentFor(spec);
+      // no tool server: the session is never prompted
+      const opening = agent.newSession({ toolServers: [] });
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no session in ${duration(openLimitMs)}`)), openLimitMs);
+      });
+      const session = await Promise.race([opening, late])
+        .catch((failure: unknown) => {
+          // opened late: closed
+          void opening.then(
+            (opened) => agent.closeSession(opened).catch(() => {}),
+            () => {},
+          );
+          throw failure;
+        })
+        .finally(() => clearTimeout(timer));
+      const model = () => session.options.find((candidate) => candidate.category === "model");
+      try {
+        learn(spec, session.options, true);
+        let failed = 0;
+        for (const { value } of model()?.values ?? []) {
+          if (closed || !agent.running) break;
+          // the list as it is now (opencode's changes as models are set)
+          const option = model();
+          if (!option?.values.some((candidate) => candidate.value === value)) continue;
+          try {
+            if (option.current !== value) await session.setOption(option.id, value);
+            learn(spec, session.options, false);
+          } catch (error) {
+            if (failed++ === 0)
+              log(`gateway: ${spec.label}: no efforts for ${value}: ${(error as Error).message}`);
+          }
+        }
+        log(`gateway: ${spec.label}: ${model()?.values.length ?? 0} models listed, with their efforts`);
+      } finally {
+        save();
+        await agent.closeSession(session).catch(() => {});
+      }
+    })()
+      .catch((error: Error) => {
+        if (!closed) log(`gateway: ${spec.label}: couldn't list its models: ${error.message}`);
+      })
+      .finally(() => {
+        if (listing.get(spec.id) === done) listing.delete(spec.id);
+        asking.delete(done);
+        runner.waiting--;
+        settle(spec);
+      });
+    if (!saved.models[spec.id]) listing.set(spec.id, done);
+    asking.add(done);
+    return done;
+  }
+
+  /** The agents served from now on: those new or changed asked for their models. */
+  function setAgents(agents: AgentSpec[]): Promise<void> {
+    if (closed) return Promise.resolve();
+    const before = new Map(installed.map((spec) => [spec.id, spec]));
+    installed = agents.filter((spec) => isAbsolute(spec.command));
+    const changed = installed.filter((spec) => {
+      const old = before.get(spec.id);
+      return !old || old.command !== spec.command || !sameList(old.args ?? [], spec.args ?? []);
+    });
+    for (const spec of changed) {
+      if (before.has(spec.id)) log(`gateway: ${spec.label} changed: ${spec.command}`);
+      else log(`gateway: ${spec.label} added`);
+    }
+    if (!listModels) return Promise.resolve();
+    return Promise.all(changed.map(ask)).then(() => {});
   }
 
   function notify(turn: Turn): void {
@@ -855,6 +1002,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       messages?: unknown;
       stream?: unknown;
       tools?: unknown;
+      reasoning_effort?: unknown;
     };
     if (typeof request.model !== "string" || !request.model)
       throw new GatewayError(400, 'say which agent in "model" (GET /v1/models lists them)');
@@ -863,6 +1011,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     const model = slash < 0 ? undefined : request.model.slice(slash + 1);
     const spec = installed.find((candidate) => candidate.id === agentId);
     if (!spec) throw new GatewayError(404, `no model "${request.model}" here (GET /v1/models lists them)`);
+    const effort = request.reasoning_effort ?? undefined;
+    if (effort !== undefined && (typeof effort !== "string" || !effort))
+      throw new GatewayError(
+        400,
+        '"reasoning_effort": one of the model\'s levels (GET /v1/models lists them)',
+      );
+    // refused before anything starts when the model's levels are known; else once its session says them
+    const known = model !== undefined ? saved.levels[spec.id]?.[model] : undefined;
+    if (effort !== undefined && known && !known.includes(effort))
+      throw new GatewayError(400, refusedEffort(spec, model, effort, known));
     const parsed = parse(request.messages, request.tools);
     if (!parsed.input.some((message) => message.role === "user" || message.role === "tool"))
       throw new GatewayError(400, "nothing to answer: the last message is the assistant's");
@@ -947,6 +1105,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         else if (parsed.tools.length > 0)
           log(`gateway: ${spec.label}: tools sent to a session opened without them: not offered`);
         await useModel(current, model);
+        await useEffort(current, effort);
         const input = afterSeen(parsed.input, picked?.seen ?? 0);
         lateResults(current, input, delivered);
         const lateNow = current.notes.splice(0);
@@ -1060,6 +1219,11 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   }
 
   function models(): unknown[] {
+    // the efforts as llama-server's /props says a model's
+    const caps = (spec: AgentSpec, model: string) => {
+      const levels = saved.levels[spec.id]?.[model];
+      return levels ? { chat_template_caps: { reasoning_effort_levels: levels } } : {};
+    };
     return installed.flatMap((spec) => [
       {
         id: spec.id,
@@ -1067,6 +1231,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         created: 0,
         owned_by: "acp-gateway",
         meta: { kind: "chat", ready: true, name: spec.label },
+        ...caps(spec, ""),
       },
       ...(saved.models[spec.id] ?? []).map((value) => ({
         id: `${spec.id}/${value}`,
@@ -1074,8 +1239,20 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         created: 0,
         owned_by: "acp-gateway",
         meta: { kind: "chat", ready: true },
+        ...caps(spec, value),
       })),
     ]);
+  }
+
+  /** Agents asked the first time have answered, or a while went by. */
+  async function listed(): Promise<void> {
+    if (listing.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      Promise.all(listing.values()),
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, LIST_WAIT_MS))),
+    ]);
+    clearTimeout(timer);
   }
 
   let port = options.port ?? PORT;
@@ -1086,6 +1263,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       return error(res, 403, "refused: web pages may not use the gateway");
     const path = new URL(req.url ?? "/", "http://x").pathname;
     if (req.method === "GET" && (path === "/v1/models" || path === "/models")) {
+      await listed();
       res.writeHead(200, { "content-type": "application/json" });
       return void res.end(JSON.stringify({ object: "list", data: models() }));
     }
@@ -1327,6 +1505,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         ),
       ),
       ...stopping,
+      ...asking,
     ]);
     conversations.clear();
     endpoints.clear();
@@ -1348,12 +1527,15 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     await shutdown();
     throw failure;
   }
+  // each agent's models and efforts, asked now so the first /v1/models has them
+  if (listModels) for (const spec of installed) void ask(spec);
 
   return {
     port,
     tailnet: tailnetStatus,
     setTailnet,
     cancel,
+    setAgents,
     close: shutdown,
   };
 }
@@ -1562,11 +1744,15 @@ async function jsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function load(file: string | undefined): Saved {
-  const empty: Saved = { conversations: {}, models: {} };
+  const empty: Saved = { conversations: {}, models: {}, levels: {} };
   if (!file) return empty;
   try {
     const read = JSON.parse(readFileSync(file, "utf8")) as Partial<Saved>;
-    return { conversations: read.conversations ?? {}, models: read.models ?? {} };
+    return {
+      conversations: read.conversations ?? {},
+      models: read.models ?? {},
+      levels: read.levels ?? {},
+    };
   } catch {
     return empty;
   }
@@ -1583,6 +1769,19 @@ function cut(text: string, most: number): string {
 /** An answer's hash, its spacing aside (a client may trim what it shows). */
 function answerHash(text: string): string {
   return hash(text.trim());
+}
+
+/** A session's effort option (ACP's thought_level), if its model has one. */
+function effortOf(options: SessionOption[]): SessionOption | undefined {
+  return options.find((candidate) => candidate.category === "thought_level");
+}
+
+/** Why an effort is refused: the ones there are. */
+function refusedEffort(spec: AgentSpec, model: string | undefined, effort: string, levels: string[]): string {
+  const which = model ? `${spec.label}'s ${model}` : spec.label;
+  return levels.length === 0
+    ? `${which} has no effort setting ("reasoning_effort": "${effort}")`
+    : `no effort "${effort}" for ${which}: ${levels.join(", ")}`;
 }
 
 function sameList(a: string[], b: string[]): boolean {

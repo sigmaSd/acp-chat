@@ -27,7 +27,8 @@ const missing: AgentSpec = { ...fake, id: "missing", label: "Missing", command: 
 type Message = { role: string; content: unknown; tool_call_id?: string; tool_calls?: unknown[] };
 
 function start(options: Partial<GatewayOptions> = {}): Promise<Gateway> {
-  return gateway({ agents: [fake, missing], cwd, port: 0, ...options });
+  // the agents asked for their models only in the tests about that
+  return gateway({ agents: [fake, missing], cwd, port: 0, listModels: false, ...options });
 }
 
 function post(
@@ -106,6 +107,125 @@ test("gateway: the installed agents are listed, then their models once a session
     expect((await list())[0].meta.ready).toBe(true);
     await say(served, [user("hello")]);
     expect((await list()).map((model) => model.id)).toEqual(["fake", "fake/mini", "fake/large"]);
+  } finally {
+    await served.close();
+  }
+});
+
+type Listed = { id: string; chat_template_caps?: { reasoning_effort_levels: string[] } };
+async function listed(served: Gateway): Promise<Listed[]> {
+  const list = await fetch(`http://127.0.0.1:${served.port}/v1/models`);
+  return ((await list.json()) as { data: Listed[] }).data;
+}
+const levels = (list: Listed[]) =>
+  Object.fromEntries(list.map((model) => [model.id, model.chat_template_caps?.reasoning_effort_levels]));
+
+test("models: each agent is asked for its models and their efforts at the start, and they're kept", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "acp-chat-gateway-"));
+  const state = join(folder, "state.json");
+  let served = await start({ state, listModels: true });
+  try {
+    // asked at once: the first list waits for them; efforts as llama-server's /props says them
+    const first = await listed(served);
+    expect(levels(first)).toEqual({
+      fake: ["low"],
+      "fake/mini": ["low"],
+      "fake/large": ["low", "high"],
+    });
+    // the session it asked in is closed, so the agent stops (nothing left running): a chat starts it again
+    expect(await say(served, [user("settings")])).toBe("model=mini effort=low mode=agent");
+    await served.close();
+    served = await start({ state });
+    expect(levels(await listed(served))["fake/large"]).toEqual(["low", "high"]);
+  } finally {
+    await served.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("models: an agent that can't be asked (no session in time) is listed anyway, without models", async () => {
+  const served = await start({
+    listModels: true,
+    agents: [
+      { ...fake, prepare: (setup) => ({ ...fake.prepare(setup), env: { FAKE_HANG: "session/new" } }) },
+    ],
+    openLimitMs: 200,
+  });
+  try {
+    const asked = Date.now();
+    expect(levels(await listed(served))).toEqual({ fake: undefined });
+    expect(Date.now() - asked).toBeLessThan(5000);
+  } finally {
+    await served.close();
+  }
+});
+
+test("effort: reasoning_effort sets the model's; without it the session's own; one it hasn't is refused", async () => {
+  const served = await start({ listModels: true });
+  // one conversation, each request the chat so far
+  const messages: Message[] = [];
+  const effort = async (model: string, reasoning_effort: unknown) => {
+    const response = await post(
+      served,
+      { model, stream: true, reasoning_effort, messages: [...messages, user("settings")] },
+      { "x-conversation": "effort" },
+    );
+    return response;
+  };
+  const turn = async (model: string, reasoning_effort: unknown) => {
+    const answer = await read(await effort(model, reasoning_effort));
+    messages.push(user("settings"), assistant(answer.content));
+    return answer.content;
+  };
+  try {
+    expect(await turn("fake/large", "high")).toBe("model=large effort=high mode=agent");
+    expect(await turn("fake/large", "high")).toBe("model=large effort=high mode=agent");
+    // left out: the effort the session opened with
+    expect(await turn("fake/large", undefined)).toBe("model=large effort=low mode=agent");
+    expect(await turn("fake/large", "high")).toBe("model=large effort=high mode=agent");
+    expect(await turn("fake/large", null)).toBe("model=large effort=low mode=agent");
+
+    // known levels: refused before anything starts, with the ones there are
+    const refused = await effort("fake/large", "max");
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { error: { message: string } }).error.message).toBe(
+      'no effort "max" for Fake\'s large: low, high',
+    );
+    const odd = await effort("fake/large", 3);
+    expect(odd.status).toBe(400);
+  } finally {
+    await served.close();
+  }
+  // levels not known yet: refused once the session says them
+  const fresh = await start();
+  try {
+    const answer = await read(
+      await post(fresh, {
+        model: "fake",
+        stream: true,
+        reasoning_effort: "high",
+        messages: [user("settings")],
+      }),
+    );
+    expect(answer.error).toBe('no effort "high" for Fake\'s mini: low');
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("setAgents: an agent whose adapter comes after the start is listed and asked; one gone isn't", async () => {
+  const later: AgentSpec = { ...fake, id: "later", label: "Later" };
+  const served = await start({ listModels: true, agents: [fake, { ...later, command: "not-yet" }] });
+  try {
+    expect((await listed(served)).map((model) => model.id)).toEqual(["fake", "fake/mini", "fake/large"]);
+    await served.setAgents([fake, later]);
+    expect(levels(await listed(served))).toMatchObject({ later: ["low"], "later/large": ["low", "high"] });
+    expect(await say(served, [user("hello")], {}, "later/large")).toBe("Hello");
+
+    await served.setAgents([fake]);
+    expect((await listed(served)).map((model) => model.id)).toEqual(["fake", "fake/mini", "fake/large"]);
+    const gone = await post(served, { model: "later", messages: [user("hello")] });
+    expect(gone.status).toBe(404);
   } finally {
     await served.close();
   }

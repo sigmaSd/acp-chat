@@ -207,6 +207,14 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
 - **Reviewed** by GPT-6.3 Astra (2026-12-15): tailnet opt-in, exact adapter versions, `[]` for no tools, the
   sub-chat deadlock, explicit cancel and the lifecycle came from it.
 
+- **Models and efforts (2026-12-16):** each agent is asked for its models when it's added (a session
+  opened, each model set in turn, closed; no prompt), so the first /v1/models has `claude/opus` and the rest;
+  each model's efforts as llama-server's /props says them (`chat_template_caps.reasoning_effort_levels`, the
+  agent's own values: they differ by model, e.g. Claude's haiku-4-5 has none). `reasoning_effort` sets the
+  session's thought_level option; left out, the session keeps the one it opened with; an unknown one is a 400
+  naming the levels. `setAgents()` serves agents whose adapters came after the start (Llama Chat's "Get the
+  adapters" listed only opencode until a restart).
+
 ## Still to do
 
 - **`@sigmasd/tailnet`:** move src/tailnet.ts into the package when it exists (helix-top's plan), and use its
