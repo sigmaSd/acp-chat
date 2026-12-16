@@ -112,7 +112,10 @@ test("gateway: the installed agents are listed, then their models once a session
   }
 });
 
-type Listed = { id: string; meta: { agent: string; efforts?: string[] } };
+type Listed = {
+  id: string;
+  meta: { agent: string; efforts?: string[]; title?: string; description?: string; model?: string };
+};
 async function listed(served: Gateway): Promise<Listed[]> {
   const list = await fetch(`http://127.0.0.1:${served.port}/v1/models`);
   return ((await list.json()) as { data: Listed[] }).data;
@@ -127,6 +130,12 @@ test("models: each agent is asked for its models and their efforts at the start,
     // asked at once: the first list waits for them; efforts least to most, the agent's "default" left out
     const first = await listed(served);
     expect(first.map((model) => model.meta.agent)).toEqual(["fake", "fake", "fake"]);
+    // the models as the agent names them; the agent's own entry, the model its sessions open with
+    expect(first.map(({ meta: { title, description, model } }) => ({ title, description, model }))).toEqual([
+      { title: "Mini", description: undefined, model: "mini" },
+      { title: "Mini", description: undefined, model: undefined },
+      { title: "Large", description: "slow", model: undefined },
+    ]);
     expect(levels(first)).toEqual({
       fake: ["low"],
       "fake/mini": ["low"],
@@ -136,7 +145,9 @@ test("models: each agent is asked for its models and their efforts at the start,
     expect(await say(served, [user("settings")])).toBe("model=mini effort=low mode=agent");
     await served.close();
     served = await start({ state });
-    expect(levels(await listed(served))["fake/large"]).toEqual(["low", "high"]);
+    const again = await listed(served);
+    expect(levels(again)["fake/large"]).toEqual(["low", "high"]);
+    expect(again.map((model) => model.meta.title)).toEqual(["Mini", "Mini", "Large"]);
   } finally {
     await served.close();
     rmSync(folder, { recursive: true, force: true });

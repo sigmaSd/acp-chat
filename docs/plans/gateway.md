@@ -212,7 +212,11 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   each model's efforts as `meta.efforts`, least to most, without the agent's "default" (Llama Chat's choice, so
   llamatop can say its runs' efforts in the same place; they differ by model, e.g. Claude's haiku-4-5 has
   none), as llamatop lists its runs', and `meta.agent` the agent's id. Llama Chat calls `setAgents()` after
-  an adapter download (Claude in the open picker 11 s after it, the gateway not restarted). `reasoning_effort` sets the
+  an adapter download (Claude in the open picker 11 s after it, the gateway not restarted).
+- **Model names (2026-12-16):** `meta.title` and `meta.description` as the agent gives them ("Opus 5.5",
+  "Best for everyday, complex tasks"; `claude/default`'s description names the model it stands for), and on the
+  agent's own entry `meta.model`, the model its sessions open with, with that one's title; kept in the state
+  file. opencode's opening model is its own pick, and changes with its providers' lists. `reasoning_effort` sets the
   session's thought_level option; left out, the session keeps the one it opened with; an unknown one is a 400
   naming the levels. `setAgents()` serves agents whose adapters came after the start (Llama Chat's "Get the
   adapters" listed only opencode until a restart).

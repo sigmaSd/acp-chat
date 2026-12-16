@@ -7,7 +7,10 @@
 //                                agent's own models (`claude/sonnet`, `opencode/<provider>/<model>`), all
 //                                ready, `meta.agent` the agent's id; a model's effort levels, least to most (the
 //                                agent's own values, its "default" left out), where known and it has any, as
-//                                `meta.efforts` (as llamatop lists its runs')
+//                                `meta.efforts` (as llamatop lists its runs'); a model's `meta.title` and
+//                                `meta.description` as the agent names it; the agent's own entry's
+//                                `meta.model`, the model a session opens with, and that one's title and
+//                                description
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
 //                                calls to the client's tools as `tool_calls`; `reasoning_effort` sets the
@@ -317,7 +320,14 @@ type Saved = {
   models: Record<string, string[]>;
   /** Each agent's efforts by model ("": the model a session opens with); [] when it has none. */
   levels: Record<string, Record<string, string[]>>;
+  /** Each agent's models' names and descriptions, where it gives them. */
+  about: Record<string, Record<string, ModelAbout>>;
+  /** The model each agent's sessions open with. */
+  opens: Record<string, string>;
 };
+
+/** What an agent says of one of its models: its name ("Sonnet"), a description. */
+type ModelAbout = { title?: string; description?: string };
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
@@ -670,6 +680,23 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         news = true;
       }
       if (option.current) keep(option.current);
+      const about: Record<string, ModelAbout> = {};
+      for (const { value, name, description } of option.values) {
+        const said: ModelAbout = {
+          // a name that's only the value again (the agent gave none) isn't a title
+          ...(name && name !== value ? { title: name } : {}),
+          ...(description ? { description } : {}),
+        };
+        if (said.title || said.description) about[value] = said;
+      }
+      if (JSON.stringify(saved.about[spec.id] ?? {}) !== JSON.stringify(about)) {
+        saved.about[spec.id] = about;
+        news = true;
+      }
+      if (opened && option.current && saved.opens[spec.id] !== option.current) {
+        saved.opens[spec.id] = option.current;
+        news = true;
+      }
     }
     if (opened) keep("");
     return news;
@@ -1224,22 +1251,35 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       const levels = ordered(saved.levels[spec.id]?.[model] ?? []);
       return levels.length > 0 ? { efforts: levels } : {};
     };
-    return installed.flatMap((spec) => [
-      {
-        id: spec.id,
-        object: "model",
-        created: 0,
-        owned_by: "acp-gateway",
-        meta: { kind: "chat", ready: true, name: spec.label, agent: spec.id, ...efforts(spec, "") },
-      },
-      ...(saved.models[spec.id] ?? []).map((value) => ({
-        id: `${spec.id}/${value}`,
-        object: "model",
-        created: 0,
-        owned_by: "acp-gateway",
-        meta: { kind: "chat", ready: true, agent: spec.id, ...efforts(spec, value) },
-      })),
-    ]);
+    const about = (spec: AgentSpec, model: string | undefined) =>
+      model === undefined ? {} : (saved.about[spec.id]?.[model] ?? {});
+    return installed.flatMap((spec) => {
+      const opens = saved.opens[spec.id];
+      return [
+        {
+          id: spec.id,
+          object: "model",
+          created: 0,
+          owned_by: "acp-gateway",
+          meta: {
+            kind: "chat",
+            ready: true,
+            name: spec.label,
+            agent: spec.id,
+            ...(opens !== undefined ? { model: opens } : {}),
+            ...about(spec, opens),
+            ...efforts(spec, ""),
+          },
+        },
+        ...(saved.models[spec.id] ?? []).map((value) => ({
+          id: `${spec.id}/${value}`,
+          object: "model",
+          created: 0,
+          owned_by: "acp-gateway",
+          meta: { kind: "chat", ready: true, agent: spec.id, ...about(spec, value), ...efforts(spec, value) },
+        })),
+      ];
+    });
   }
 
   /** Agents asked the first time have answered, or a while went by. */
@@ -1742,7 +1782,7 @@ async function jsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function load(file: string | undefined): Saved {
-  const empty: Saved = { conversations: {}, models: {}, levels: {} };
+  const empty: Saved = { conversations: {}, models: {}, levels: {}, about: {}, opens: {} };
   if (!file) return empty;
   try {
     const read = JSON.parse(readFileSync(file, "utf8")) as Partial<Saved>;
@@ -1750,6 +1790,8 @@ function load(file: string | undefined): Saved {
       conversations: read.conversations ?? {},
       models: read.models ?? {},
       levels: read.levels ?? {},
+      about: read.about ?? {},
+      opens: read.opens ?? {},
     };
   } catch {
     return empty;
