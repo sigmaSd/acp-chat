@@ -29,7 +29,8 @@
 // Models. Each agent is asked for its models and each one's efforts when it's added (at the start, or by
 // `setAgents`): a session opened, each model set in turn, closed, nothing sent to a model. The lists are kept in
 // the state file, and brought up to date by each session; /v1/models waits a little (15 s at most) for an agent
-// being asked the first time.
+// being asked the first time, or whose saved lists are older than what's asked now (`onModels` says when they
+// change).
 // Sessions idle for 30 minutes are closed; a conversation with an id is picked up again later by the agent
 // (ACP's session/resume) from the state file, which keeps each id's session.
 //
@@ -111,6 +112,8 @@ export type GatewayOptions = {
   openLimitMs?: number;
   /** Ask each agent for its models and their efforts when it's added (true): see the header. */
   listModels?: boolean;
+  /** Called when what /v1/models lists has changed (an agent asked, a session's models): to list them again. */
+  onModels?: () => void;
 };
 
 export type Gateway = {
@@ -184,6 +187,8 @@ const REPLAY_TOOL = 2_000;
 const REPLAY_IMAGES = 8;
 /** Conversation ids kept in the state file at most. */
 const SAVED_MAX = 500;
+/** What's asked of an agent's models: 2 brought their titles and the model sessions open with. */
+const MODELS_VERSION = 2;
 /** The client's tools' server, as the agent sees it (mcp__device__<tool>). */
 const SERVER = "device";
 const MCP_PROTOCOL = "2025-06-18";
@@ -324,6 +329,8 @@ type Saved = {
   about: Record<string, Record<string, ModelAbout>>;
   /** The model each agent's sessions open with. */
   opens: Record<string, string>;
+  /** Each agent's lists, as of which version of what's asked (MODELS_VERSION): older ones are asked again. */
+  asked: Record<string, number>;
 };
 
 /** What an agent says of one of its models: its name ("Sonnet"), a description. */
@@ -370,6 +377,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       renameSync(next, options.state);
     } catch (error) {
       log(`gateway: can't save ${options.state}: ${(error as Error).message}`);
+    }
+  }
+
+  /** What /v1/models lists changed: saved, and the app told. */
+  function modelsChanged(): void {
+    save();
+    try {
+      options.onModels?.();
+    } catch (error) {
+      log(`gateway: onModels: ${(error as Error).message}`);
     }
   }
 
@@ -705,13 +722,13 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   /** The model asked for (`claude/sonnet`'s "sonnet"), set on the session if it's another. */
   async function useModel(conversation: Conversation, model: string | undefined): Promise<void> {
     const { spec, session } = conversation;
-    if (learn(spec, session.options, false)) save();
+    if (learn(spec, session.options, false)) modelsChanged();
     const option = session.options.find((candidate) => candidate.category === "model");
     if (model === undefined || option?.current === model) return;
     if (!option || !option.values.some((value) => value.value === model))
       throw new GatewayError(404, `${spec.label} has no model "${model}"`);
     await session.setOption(option.id, model);
-    if (learn(spec, session.options, false)) save();
+    if (learn(spec, session.options, false)) modelsChanged();
   }
 
   /** The effort asked for (`reasoning_effort`), or the one the session opened with, set if it's another. */
@@ -737,6 +754,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   function ask(spec: AgentSpec): Promise<void> {
     const runner = runnerFor(spec);
     runner.waiting++;
+    let news = false;
     const done: Promise<void> = (async () => {
       const agent = await agentFor(spec);
       // no tool server: the session is never prompted
@@ -757,7 +775,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         .finally(() => clearTimeout(timer));
       const model = () => session.options.find((candidate) => candidate.category === "model");
       try {
-        learn(spec, session.options, true);
+        news = learn(spec, session.options, true) || news;
         let failed = 0;
         for (const { value } of model()?.values ?? []) {
           if (closed || !agent.running) break;
@@ -766,13 +784,17 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
           if (!option?.values.some((candidate) => candidate.value === value)) continue;
           try {
             if (option.current !== value) await session.setOption(option.id, value);
-            learn(spec, session.options, false);
+            news = learn(spec, session.options, false) || news;
           } catch (error) {
             if (failed++ === 0)
               log(`gateway: ${spec.label}: no efforts for ${value}: ${(error as Error).message}`);
           }
         }
         log(`gateway: ${spec.label}: ${model()?.values.length ?? 0} models listed, with their efforts`);
+        if (!closed) {
+          news ||= saved.asked[spec.id] !== MODELS_VERSION;
+          saved.asked[spec.id] = MODELS_VERSION;
+        }
       } finally {
         save();
         await agent.closeSession(session).catch(() => {});
@@ -786,8 +808,10 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         asking.delete(done);
         runner.waiting--;
         settle(spec);
+        if (news && !closed) modelsChanged();
       });
-    if (!saved.models[spec.id]) listing.set(spec.id, done);
+    // never asked, or asked for less than now (titles): /v1/models waits for it
+    if (saved.asked[spec.id] !== MODELS_VERSION) listing.set(spec.id, done);
     asking.add(done);
     return done;
   }
@@ -1782,7 +1806,7 @@ async function jsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function load(file: string | undefined): Saved {
-  const empty: Saved = { conversations: {}, models: {}, levels: {}, about: {}, opens: {} };
+  const empty: Saved = { conversations: {}, models: {}, levels: {}, about: {}, opens: {}, asked: {} };
   if (!file) return empty;
   try {
     const read = JSON.parse(readFileSync(file, "utf8")) as Partial<Saved>;
@@ -1792,6 +1816,7 @@ function load(file: string | undefined): Saved {
       levels: read.levels ?? {},
       about: read.about ?? {},
       opens: read.opens ?? {},
+      asked: read.asked ?? {},
     };
   } catch {
     return empty;

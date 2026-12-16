@@ -5,11 +5,11 @@
 
 import { spawnSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
-import type { AgentSpec } from "../src/agent.ts";
+import type { AgentSpec, Setup } from "../src/agent.ts";
 import { gateway, type Gateway, type GatewayOptions } from "../src/gateway.ts";
 import type { TailscaleRunner } from "../src/tailnet.ts";
 
@@ -148,6 +148,32 @@ test("models: each agent is asked for its models and their efforts at the start,
     const again = await listed(served);
     expect(levels(again)["fake/large"]).toEqual(["low", "high"]);
     expect(again.map((model) => model.meta.title)).toEqual(["Mini", "Mini", "Large"]);
+  } finally {
+    await served.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("models: lists saved before titles are asked again, /v1/models waiting; onModels says they changed", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "acp-chat-gateway-"));
+  const state = join(folder, "state.json");
+  // as a gateway before titles saved them
+  writeFileSync(state, JSON.stringify({ models: { fake: ["mini", "large"] }, levels: {} }));
+  let told = 0;
+  let served = await start({ state, listModels: true, onModels: () => told++ });
+  try {
+    expect((await listed(served)).map((model) => model.meta.title)).toEqual(["Mini", "Mini", "Large"]);
+    expect(told).toBe(1);
+    await served.close();
+    // up to date: listed at once, not waiting for an agent that's slow to answer
+    const slow = {
+      ...fake,
+      prepare: (setup: Setup) => ({ ...fake.prepare(setup), env: { FAKE_HANG: "session/new" } }),
+    };
+    served = await start({ state, listModels: true, agents: [slow], openLimitMs: 20_000 });
+    const asked = Date.now();
+    expect((await listed(served)).map((model) => model.meta.title)).toEqual(["Mini", "Mini", "Large"]);
+    expect(Date.now() - asked).toBeLessThan(2000);
   } finally {
     await served.close();
     rmSync(folder, { recursive: true, force: true });
