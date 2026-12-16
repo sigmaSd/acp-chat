@@ -195,8 +195,8 @@ importers:
   .:
     dependencies:
       '@sigmasd/tailnet':
-        specifier: link:../tailnet
-        version: link:../tailnet
+        specifier: ^0.1.0
+        version: 0.1.0
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -598,6 +598,10 @@ packages:
 
   '@polka/url@1.0.0-next.29':
     resolution: {integrity: sha512-wwQAWhWSuHaag8c4q/KN/vCoeOJYshAIvMQwD4GpSb3OiZklFfvAgmj0VCBBImRpuF/aFgIRzllXlVX93Jevww==}
+
+  '@sigmasd/tailnet@0.1.0':
+    resolution: {integrity: sha512-aAS+N95tcwWR8lapZsObPXwtk6PDLs7xVWlXTMiflQKeZZagExfkQpdWZ10DrWgkTKYVSRJ8OToK7O6EGKkCVA==}
+    engines: {node: '>=24.11'}
 
   '@testing-library/dom@10.4.2':
     resolution: {integrity: sha512-yzr2S9HyAIdhz2/6qHgbs665Q7PKVcDF05vsOlHPxG1mo36gKVesdYVeDLnXgfjJ03CrKRk08knc6+E/9m8v2Q==}
@@ -1630,6 +1634,8 @@ snapshots:
   '@oxlint/plugins@1.94.0': {}
 
   '@polka/url@1.0.0-next.29': {}
+
+  '@sigmasd/tailnet@0.1.0': {}
 
   '@testing-library/dom@10.4.2':
     dependencies:

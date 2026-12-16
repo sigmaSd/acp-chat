@@ -15,6 +15,7 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
 minimumReleaseAgeExclude:
+  - "@sigmasd/tailnet" # our own (github.com/sigmaSd/tailnet), released by its own CI
   - vite-plus
   - "@voidzero-dev/*"
   - oxlint
