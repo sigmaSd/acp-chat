@@ -211,8 +211,8 @@ tests/gateway.test.ts with the fake agent (tests/_fake-agent.ts calls the client
   opened, each model set in turn, closed; no prompt), so the first /v1/models has `claude/opus` and the rest;
   each model's efforts as `meta.efforts`, least to most, without the agent's "default" (Llama Chat's choice, so
   llamatop can say its runs' efforts in the same place; they differ by model, e.g. Claude's haiku-4-5 has
-  none), the same as `chat_template_caps.reasoning_effort_levels` (where llama-server's /props and llamatop's
-  /v1/models have them, which Llama Chat reads too), and `meta.agent` the agent's id. `reasoning_effort` sets the
+  none), as llamatop lists its runs', and `meta.agent` the agent's id. Llama Chat calls `setAgents()` after
+  an adapter download (Claude in the open picker 11 s after it, the gateway not restarted). `reasoning_effort` sets the
   session's thought_level option; left out, the session keeps the one it opened with; an unknown one is a 400
   naming the levels. `setAgents()` serves agents whose adapters came after the start (Llama Chat's "Get the
   adapters" listed only opencode until a restart).

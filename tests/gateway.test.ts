@@ -112,11 +112,7 @@ test("gateway: the installed agents are listed, then their models once a session
   }
 });
 
-type Listed = {
-  id: string;
-  meta: { agent: string; efforts?: string[] };
-  chat_template_caps?: { reasoning_effort_levels: string[] };
-};
+type Listed = { id: string; meta: { agent: string; efforts?: string[] } };
 async function listed(served: Gateway): Promise<Listed[]> {
   const list = await fetch(`http://127.0.0.1:${served.port}/v1/models`);
   return ((await list.json()) as { data: Listed[] }).data;
@@ -131,9 +127,6 @@ test("models: each agent is asked for its models and their efforts at the start,
     // asked at once: the first list waits for them; efforts least to most, the agent's "default" left out
     const first = await listed(served);
     expect(first.map((model) => model.meta.agent)).toEqual(["fake", "fake", "fake"]);
-    // also where llama-server's /props (and llamatop's /v1/models) has them
-    for (const model of first)
-      expect(model.chat_template_caps?.reasoning_effort_levels).toEqual(model.meta.efforts);
     expect(levels(first)).toEqual({
       fake: ["low"],
       "fake/mini": ["low"],
