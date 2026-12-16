@@ -37,7 +37,8 @@ folder. No key, so nothing to encrypt. `LocalOptions.url` already takes one.
 **Voice (after the above).** chatServer's `transcribe` is already an option: a second engine posts the recording
 to the gateway's `/v1/audio/transcriptions` on the PC when one is listed with a `transcribe` model, and falls
 back to transcribe.cpp here when the PC is off or slow. The app chooses (`transcribe: remote(local)`); the user
-sees where it went only if it falls back.
+sees where it went only if it falls back. Built on 2026-12-16 (src/remote-speech.ts, tests/remote-speech.test.ts;
+hifz uses it): tried in hifz with a fake `tailscale` and a fake gateway; not yet with the PC's real speech model.
 
 **Tests** (`tests/local.test.ts`, fake `tailscale` and fake servers): a peer's gateway listed with the local ones,
 no key sent; the speech model left out; an offline peer seen before → "off"; a 401 → the hint; no Tailscale →
