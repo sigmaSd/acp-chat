@@ -35,12 +35,16 @@ const WORKER =
     .map((name) => new URL(name, import.meta.url))
     .find((url) => existsSync(url)) ?? new URL("./speech-worker.ts", import.meta.url);
 
-/** Speech to text: the audio as the browser recorded it, its type (audio/webm…), and a language if known. */
+/**
+ * Speech to text: the audio as the browser recorded it, its type (audio/webm…), and a language if known. The
+ * words, or the words and `fellBack`: the computer that should have written them down and didn't, so another
+ * did (src/remote-speech.ts), which the panel says.
+ */
 export type Transcribe = (
   audio: Uint8Array,
   type: string,
   options?: { language?: string },
-) => Promise<string>;
+) => Promise<string | { text: string; fellBack?: string }>;
 
 export type SpeechOptions = {
   /**
@@ -86,8 +90,12 @@ export type SpeechOptions = {
 /** The models' download, when `sources` are given: how it stands, and starting it. */
 export type SpeechModels = { state(): ModelsState; start(): void };
 
-/** The engine, how to stop its process (chatServer's close does it), and its models' download. */
-export type Speech = Transcribe & { close(): void; models?: SpeechModels };
+/** The engine (the words: it never hands over to another), how to stop its process, and its models' download. */
+export type Speech = ((
+  audio: Uint8Array,
+  type: string,
+  options?: { language?: string },
+) => Promise<string>) & { close(): void; models?: SpeechModels };
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 

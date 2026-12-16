@@ -4,7 +4,7 @@
 // conversations after.
 //
 //   GET    <prefix>agents                   the agents, and whether each is installed; whether speech to text is on
-//   POST   <prefix>transcribe[?language=ar] audio (audio/*, 10 MB at most) → {text}: speech to text (with a
+//   POST   <prefix>transcribe[?language=ar] audio (audio/*, 10 MB at most) → {text, fellBack?}: speech to text (with a
 //                                            `transcribe` engine), in that language or the one detected; the
 //                                            audio is never kept
 //   GET    <prefix>transcribe/models        how the speech models stand: {missing (bytes), downloading?, error?}
@@ -364,12 +364,14 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       if (audio.length === 0) return failure(400, "no audio");
       try {
         const language = url.searchParams.get("language");
-        const text = await options.transcribe(
+        const said = await options.transcribe(
           audio,
           type,
           language && /^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/.test(language) ? { language } : {},
         );
-        return Response.json({ text }, { headers: { "cache-control": "no-store" } });
+        return Response.json(typeof said === "string" ? { text: said } : said, {
+          headers: { "cache-control": "no-store" },
+        });
       } catch (error) {
         return failure(502, (error as Error).message);
       }

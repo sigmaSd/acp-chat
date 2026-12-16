@@ -312,8 +312,10 @@ export class Dictation {
         body: new Blob(chunks, { type }),
       });
       if (!response.ok) throw new Error(await problem(response));
-      const { text } = (await response.json()) as { text: string };
+      const { text, fellBack } = (await response.json()) as { text: string; fellBack?: string };
       if (text) this.#insert(text);
+      // the other computer meant to write it down (the PC's speech model) didn't: this one did
+      if (fellBack) this.#host.note(this.#host.say("dictatedHere", { device: fellBack }));
     } catch (error) {
       this.#host.note(this.#host.say("couldntTranscribe", { error: (error as Error).message }));
     } finally {

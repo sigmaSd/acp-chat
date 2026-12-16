@@ -64,4 +64,5 @@ export type {
 } from "./store.ts";
 export type { AgentInfo, ChatServer, ChatServerOptions, WireEvent } from "./server.ts";
 export { speech } from "./speech.ts";
+export { remote, type RemoteSpeechOptions } from "./remote-speech.ts";
 export type { Speech, SpeechOptions, Transcribe } from "./speech.ts";

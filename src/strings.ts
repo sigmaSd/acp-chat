@@ -80,6 +80,7 @@ export const ENGLISH = {
   noMicrophone: "No microphone: {error}",
   needsSecurePage: "The microphone needs a secure page (https, or this computer's own address).",
   couldntTranscribe: "Couldn't write it down: {error}",
+  dictatedHere: "Written down on this computer: {device} didn't answer.",
   dictateSetup: "Dictation: set it up",
   modelsNeeded:
     "Dictation needs its speech model, {size}, downloaded once to this computer. Your voice never leaves it.",
@@ -172,6 +173,7 @@ export const FRENCH: Strings = {
   noMicrophone: "Pas de micro : {error}",
   needsSecurePage: "Le micro demande une page sécurisée (https, ou l'adresse de cet ordinateur).",
   couldntTranscribe: "Transcription impossible : {error}",
+  dictatedHere: "Transcrit sur cet ordinateur : {device} n'a pas répondu.",
   dictateSetup: "Dictée : l'installer",
   modelsNeeded:
     "La dictée a besoin de son modèle vocal, {size}, téléchargé une fois sur cet ordinateur. Votre voix n'en sort jamais.",
@@ -263,6 +265,7 @@ export const ARABIC: Strings = {
   noMicrophone: "لا ميكروفون: {error}",
   needsSecurePage: "يحتاج الميكروفون صفحة آمنة (https، أو عنوان هذا الحاسوب نفسه).",
   couldntTranscribe: "تعذرت الكتابة: {error}",
+  dictatedHere: "كُتب على هذا الحاسوب: لم يُجب {device}.",
   dictateSetup: "الإملاء: إعداده",
   modelsNeeded: "يحتاج الإملاء إلى نموذجه الصوتي، {size}، يُنزَّل مرة واحدة إلى هذا الحاسوب. صوتك لا يغادره أبدًا.",
   downloadModels: "تنزيل",

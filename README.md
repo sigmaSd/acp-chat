@@ -208,6 +208,9 @@ A page the user moves around in can say more, as it goes:
   they don't cover. Keeping models in `~/.local/share/acp-chat/models/` lets apps share them. The route
   (`POST <prefix>transcribe[?language=ar]`) takes audio only, 10 MB at most, and keeps none of it. The
   microphone needs a secure page: https, or 127.0.0.1 on the same computer.
+  `transcribe: remote(speech({ … }))` sends the recording to llamatop's speech model on another of the user's
+  computers over Tailscale first (found by itself, no key), and writes it down here when that computer is off
+  or slow, saying so in the panel.
 - Each tool call of an answer being written fires a `tool` event, `detail` `{id, title, status, input?,
   output?}` as known so far, so the page can follow: open what a tool looked up. An answer the panel waited for (it went on while the page reloaded) fires
   its calls when it arrives; the history fires none.
