@@ -9,7 +9,8 @@
 //   LM Studio      127.0.0.1:1234; /api/v0/models says which read images and the context each was loaded with.
 //   llama-server   127.0.0.1:8080; /props says its context, whether it reads images, and its chat template (how
 //                  its thinking is set: `thinking`).
-//   the app's own  a `url` given to `local()`, before the others.
+//   the app's own  a `url` given to `local()`, before the others. acp-gateway (src/gateway.ts) is one: its
+//                  /v1/models says each model's efforts (`meta.efforts`), which it reads as `reasoning_effort`.
 //   your devices   with `devices: true` (off by default: some apps promise nothing leaves the computer), llamatop's
 //                  gateway on the user's other computers over Tailscale (@sigmasd/tailnet's `devices`: same
 //                  Tailscale user, not tagged; phones and tablets skipped), asked without a key: llamatop lets
@@ -58,14 +59,19 @@ export type LocalModel = {
   /** Loaded now (llamatop's runs, LM Studio's), when the server says. */
   ready?: boolean;
   /**
-   * How its thinking is set, from its chat template (llama-server's, llamatop's runs): the efforts it takes and
-   * the one that turns it off; null when it has no such setting, undefined when not known yet.
+   * How its thinking is set, from its chat template (llama-server's, llamatop's runs) or as acp-gateway lists it:
+   * the efforts it takes and the one that turns it off; null when it has no such setting, undefined when not
+   * known yet.
    */
   thinking?: Thinking | null;
 };
 
-/** A model's thinking settings: its efforts ("low", "high"…), in order, and `off`, the effort that turns it off. */
-export type Thinking = { levels: string[]; off: string };
+/**
+ * A model's thinking settings: its efforts ("low", "high"…), in order; `off`, the effort that turns it off (null:
+ * it can't be); and how a request says it: in the chat template's kwargs (llama-server), or as the request's own
+ * `reasoning_effort` (`request`: acp-gateway's agents).
+ */
+export type Thinking = { levels: string[]; off: string | null; request?: true };
 
 /**
  * What `local()` is given: a server of the app's own and its key; `discover: false` for that server only (no
@@ -274,7 +280,7 @@ class HttpError extends Error {
 
 type ListedModel = {
   id?: unknown;
-  meta?: { n_ctx?: unknown; ready?: unknown; kind?: unknown };
+  meta?: { n_ctx?: unknown; ready?: unknown; kind?: unknown; efforts?: unknown };
   status?: { value?: unknown };
 };
 
@@ -291,6 +297,12 @@ async function modelsOf(server: LocalServer, timeout: number): Promise<LocalMode
       if (typeof entry.meta?.n_ctx === "number" && entry.meta.n_ctx > 0) model.ctx = entry.meta.n_ctx;
       if (typeof entry.meta?.ready === "boolean") model.ready = entry.meta.ready;
       else if (typeof entry.status?.value === "string") model.ready = entry.status.value === "loaded";
+      const efforts = gatewayEfforts(entry.meta?.efforts);
+      if (efforts) {
+        // acp-gateway's: an agent's model, its efforts listed; there's no /props to ask
+        model.thinking = efforts;
+        return model;
+      }
       if (server.kind === "ollama") {
         const shown = (await getJson(`${base}/api/show`, server, timeout, { model: entry.id }).catch(
           () => null,
@@ -311,6 +323,13 @@ async function modelsOf(server: LocalServer, timeout: number): Promise<LocalMode
   if (server.kind === "ollama") await ollamaContexts(server, kept, timeout).catch(() => {});
   if (server.kind === "lmstudio") return lmstudio(server, kept, timeout).catch(() => kept);
   return kept;
+}
+
+/** The efforts acp-gateway lists for a model (`meta.efforts`), as its thinking: none to turn it off. */
+function gatewayEfforts(listed: unknown): Thinking | null {
+  if (!Array.isArray(listed)) return null;
+  const levels = listed.filter((level): level is string => typeof level === "string" && level !== "");
+  return levels.length > 0 ? { levels, off: null, request: true } : null;
 }
 
 /** What llama-server's /props says (the parts read here). */

@@ -408,6 +408,46 @@ test("local: thinking: an effort setting where the template has one, sent as the
   }
 });
 
+test("local: thinking: acp-gateway's efforts offered as it lists them, sent as the request's reasoning_effort", async () => {
+  const fake = await server(() => ({ deltas: [{ content: "ok" }] }), {
+    "GET /v1/models": () => ({
+      data: [
+        {
+          id: "claude/opus",
+          owned_by: "acp-gateway",
+          meta: { kind: "chat", ready: true, agent: "claude", efforts: ["low", "high", "max"] },
+        },
+      ],
+    }),
+  });
+  const agent = await start(fake);
+  try {
+    const session = await agent.newSession();
+    const effort = session.options.find((option) => option.category === "thought_level");
+    expect(effort).toMatchObject({ id: "effort", current: "default" });
+    // no Off: the gateway refuses a level it doesn't list
+    expect(effort!.values.map((value) => [value.value, value.name])).toEqual([
+      ["default", "Default"],
+      ["low", "Low"],
+      ["high", "High"],
+      ["max", "Max"],
+    ]);
+    await expect(session.setOption("effort", "off")).rejects.toThrow();
+    const sent = async (value: string) => {
+      await session.setOption("effort", value);
+      await collect(session.prompt("hi"));
+      const body = fake.requests.at(-1)!;
+      return [body.reasoning_effort, body.chat_template_kwargs];
+    };
+    // the agent's own: nothing sent
+    expect(await sent("default")).toEqual([undefined, undefined]);
+    expect(await sent("max")).toEqual(["max", undefined]);
+  } finally {
+    await agent.close();
+    await fake.close();
+  }
+});
+
 test("thinking: read from the chat template, as each family spells it", () => {
   // from the least to the most, whichever way the template lists them
   expect(thinking({ chat_template: QWEN4_TEMPLATE })).toEqual({

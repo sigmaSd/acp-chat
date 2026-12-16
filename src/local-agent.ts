@@ -21,7 +21,8 @@
 //
 // The model is a session setting ("model", values "<server>/<model>": src/local-models.ts finds them), and so
 // is its thinking ("effort", where the model's chat template has one: Default, Off, then its own levels, sent
-// as `chat_template_kwargs`). Sessions live in this process: resumed while it runs; after that, acp-chat gives
+// as `chat_template_kwargs`; for acp-gateway's agents, Default then the levels it lists, sent as the request's
+// `reasoning_effort`). Sessions live in this process: resumed while it runs; after that, acp-chat gives
 // the chat so far as text.
 //
 // With the user's other computers (`devices`), their models are listed after this computer's, each named with
@@ -252,7 +253,8 @@ async function discover(session: Session): Promise<void> {
 
 /** The efforts a model takes: none when its thinking can't be set (or isn't known yet). */
 function efforts(model: LocalModel): string[] {
-  return model.thinking ? ["default", "off", ...model.thinking.levels] : ["default"];
+  const thinking = model.thinking;
+  return thinking ? ["default", ...(thinking.off === null ? [] : ["off"]), ...thinking.levels] : ["default"];
 }
 
 const EFFORT_NAMES: Record<string, string> = {
@@ -264,17 +266,21 @@ const EFFORT_NAMES: Record<string, string> = {
   high: "High",
   xhigh: "Extra high",
   max: "Max",
+  // acp-gateway's agents' (Codex's, opencode's)
+  none: "None",
+  ultra: "Ultra",
 };
 
 /**
  * What a request sends for the session's effort, for the model's chat template: nothing by default (the
  * template's own); off as `enable_thinking: false` with the effort that means off; a level as
- * `reasoning_effort`. The effort is part of the prompt (Qwen4 writes it in the system message), so changing it
+ * `reasoning_effort`. To acp-gateway, a level as the request's own `reasoning_effort` (the agent's setting). The effort is part of the prompt (Qwen4 writes it in the system message), so changing it
  * means reading the conversation again; keeping it, the start stays the same.
  */
 function thinkingSent(session: Session, model: LocalModel): Record<string, unknown> {
   const thinking = model.thinking;
   if (!thinking || session.effort === "default") return {};
+  if (thinking.request) return { reasoning_effort: session.effort };
   if (session.effort === "off")
     return { chat_template_kwargs: { enable_thinking: false, reasoning_effort: thinking.off } };
   return { chat_template_kwargs: { reasoning_effort: session.effort } };
@@ -311,7 +317,7 @@ function configOptions(session: Session): unknown[] {
             category: "thought_level",
             type: "select",
             currentValue: session.effort,
-            options: levels.map((level) => ({ value: level, name: EFFORT_NAMES[level] ?? level })),
+            options: levels.map((level) => ({ value: level, name: EFFORT_NAMES[level] ?? level.charAt(0).toUpperCase() + level.slice(1) })),
           },
         ]
       : []),
