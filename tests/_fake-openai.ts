@@ -21,6 +21,8 @@ export type Reply = {
   error?: Record<string, unknown>;
   /** Sends the deltas, then waits for the client to go away (Stop). */
   hold?: boolean;
+  /** Sends the deltas, then drops the connection (the network gone). */
+  drop?: boolean;
 };
 
 export type FakeServer = {
@@ -66,6 +68,11 @@ export async function fakeOpenAI(options: {
       response.writeHead(200, { "content-type": "text/event-stream" });
       const send = (data: unknown) => response.write(`data: ${JSON.stringify(data)}\n\n`);
       for (const delta of reply.deltas ?? []) send({ choices: [{ index: 0, delta }] });
+      if (reply.drop) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        response.socket?.destroy();
+        return;
+      }
       if (reply.hold) {
         await new Promise((resolve) => response.once("close", resolve));
         return;

@@ -289,6 +289,26 @@ test("local: Stop ends the answer as cancelled; what was said stays in the chat"
   }
 });
 
+test('local: an answer cut off midway says so, and keeps what was said: "Continue" goes on from it', async () => {
+  const fake = await server((_, n) =>
+    n === 1 ? { deltas: [{ content: "Part" }], drop: true } : { deltas: [{ content: "more" }] },
+  );
+  const agent = await start(fake);
+  try {
+    const session = await agent.newSession();
+    await expect(collect(session.prompt("tell me"))).rejects.toThrow(/stopped answering midway.*Continue/);
+    await collect(session.prompt("Continue"));
+    expect(messages(fake.requests[1]!).slice(1)).toEqual([
+      { role: "user", content: "tell me" },
+      { role: "assistant", content: "Part" },
+      { role: "user", content: "Continue" },
+    ]);
+  } finally {
+    await agent.close();
+    await fake.close();
+  }
+});
+
 test("local: the oldest turns are left out before the context is full, the instructions never", async () => {
   // a 4000-token run; the fake counts a token for each 4 characters it's sent
   const fake = await server(() => ({ deltas: [{ content: "ok" }] }), oneModel(4000));

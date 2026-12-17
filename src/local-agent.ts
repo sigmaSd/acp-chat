@@ -376,6 +376,14 @@ async function prompt(session: Session, blocks: Block[]): Promise<{ stopReason: 
     }
     return { stopReason: "max_turn_requests" };
   } catch (error) {
+    if (error instanceof CutOff && !abort.signal.aborted) {
+      // what was said stays, as on the screen
+      session.history.push(error.said);
+      throw new RpcError(
+        -32000,
+        `${session.model?.server.label ?? "The server"} stopped answering midway (${error.message}). What it said is kept: say "Continue" to go on.`,
+      );
+    }
     // what this question added goes: the next one starts where the last answer ended
     forget(session, question);
     if (abort.signal.aborted) return { stopReason: "cancelled" };
@@ -472,6 +480,18 @@ function functionName(server: string, tool: McpTool): string {
 }
 
 type Reply = { message: Message | null; calls: ToolCall[]; finish: string };
+
+/**
+ * An answer cut off midway (the connection dropped: on a phone, often the system freezing the app once it's out
+ * of sight), with what had been said: the chat keeps it, so "Continue" goes on from there.
+ */
+class CutOff extends Error {
+  said: Message;
+  constructor(said: Message, cause: unknown) {
+    super((cause as Error).message, { cause });
+    this.said = said;
+  }
+}
 
 /** One request to the model, streamed to the client as it comes. */
 async function complete(
@@ -608,7 +628,14 @@ async function read(
       if (choice.finish_reason) finish = choice.finish_reason;
     }
   } catch (error) {
-    if (!signal.aborted) throw error;
+    if (!signal.aborted) {
+      if (text || thought)
+        throw new CutOff(
+          { role: "assistant", content: text, ...(thought ? { reasoning_content: thought } : {}) },
+          error,
+        );
+      throw error;
+    }
   }
   if (usage?.prompt_tokens) {
     session.ratio = tokensPerChar(usage.prompt_tokens, sent, tools);
