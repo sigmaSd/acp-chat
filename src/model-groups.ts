@@ -5,7 +5,8 @@
 //     with the model it resolves to ("Your default · Opus 5.5"); the agent's own "default" model, the same thing,
 //     isn't listed again. Models go by the agent's name for them ("Opus 5.5"), else their id; Claude's full ids
 //     ("claude-opus-4-8", the versions behind its aliases) go in the folder "Other versions", and opencode's
-//     providers ("opencode/deepseek/…") in a folder each.
+//     providers ("opencode/deepseek/…") in a folder each, those on the user's own computers (llamatop, llama.cpp,
+//     LM Studio, Ollama) open and first.
 //   - Another server's models make one group, under the server's name (and the computer it runs on). Among
 //     many models, those whose ids name a provider (OpenRouter's "openai/…") go in a folder per provider.
 // Each model also gets a short `label`, for the button that opens the list ("Opus 5.5", "Codex's default").
@@ -24,8 +25,21 @@ export type GroupedModel = {
   opens?: string;
 };
 
-/** Where a model is listed. `hidden`: not at all (an agent's "default" model, listed as the agent's own entry). */
-export type Place = { group: string; folder: string; name: string; label: string; hidden: boolean };
+/**
+ * Where a model is listed. `hidden`: not at all (an agent's "default" model, listed as the agent's own entry).
+ * `open`: its folder shown open from the start, before the others (a provider on the user's own computers).
+ */
+export type Place = {
+  group: string;
+  folder: string;
+  name: string;
+  label: string;
+  hidden: boolean;
+  open?: boolean;
+};
+
+/** Providers that run on the user's own computers (opencode's names for them): their models, open first. */
+const OWN = new Set(["llamatop", "llamacpp", "llama.cpp", "llama-server", "lmstudio", "ollama"]);
 
 /** The agents' names, by their ids. */
 const AGENT_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", opencode: "opencode" };
@@ -93,7 +107,8 @@ export function place(model: GroupedModel, models: GroupedModel[]): Place {
     if (parts.length > 1) {
       // a provider's model (opencode's): the agent's name for it, else its id
       const name = vague(model.title) ? parts.slice(1).join("/") : withoutProvider(model.title!, own);
-      return { group, folder: parts[0]!, name, label: name, hidden };
+      const open = OWN.has(parts[0]!.toLowerCase());
+      return { group, folder: parts[0]!, name, label: name, hidden, ...(open ? { open } : {}) };
     }
     const name = own === "default" ? "Your default" : nameOf(model, own);
     // the versions behind the aliases ("claude-opus-4-8" behind "opus")

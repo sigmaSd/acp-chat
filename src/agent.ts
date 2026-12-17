@@ -58,6 +58,8 @@ export type SessionOption = {
     /** The group it's listed in (ACP's option groups: the local agent's agents and servers), and its folder there. */
     group?: string;
     folder?: string;
+    /** Its folder open from the start, before the others (a provider on the user's own computers). */
+    open?: boolean;
     /** Its short name, for the button showing the current one, when not `name`. */
     label?: string;
   }[];
@@ -636,7 +638,7 @@ type RawValue = {
   description?: string;
   group?: string;
   options?: RawValue[];
-  _meta?: { acpChat?: { folder?: unknown; label?: unknown } };
+  _meta?: { acpChat?: { folder?: unknown; label?: unknown; open?: unknown } };
 };
 
 /** ACP's select options, their groups flattened; other kinds (booleans) aren't offered to the app. */
@@ -663,6 +665,7 @@ function parseOptions(raw: unknown[] | undefined): SessionOption[] {
           ...(group ? { group } : {}),
           ...(folder ? { folder } : {}),
           ...(label ? { label } : {}),
+          ...(folder && entry._meta?.acpChat?.open === true ? { open: true } : {}),
         };
       });
     options.push({

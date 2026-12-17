@@ -75,6 +75,7 @@ export function openModels(
   const folderKey = (value: Value) => `${value.group ?? ""}\n${value.folder}`;
   const now = option.values.find((value) => value.value === option.current);
   if (now?.folder) opened.add(folderKey(now));
+  for (const value of option.values) if (value.open) opened.add(folderKey(value));
   const groups = new Set(option.values.map((value) => value.group ?? ""));
   const pickable = (entry: Entry) => entry.kind !== "group";
   const draw = () => {
@@ -93,7 +94,14 @@ export function openModels(
       if (group && groups.size > 1) shown.push({ kind: "group", title: group });
       for (const value of members) if (!value.folder) shown.push({ kind: "model", value, inFolder: false });
       const folders = [...new Set(members.filter((value) => value.folder).map((value) => value.folder!))];
-      folders.sort((a, b) => Number(a === "Other versions") - Number(b === "Other versions"));
+      // those open from the start (the user's own computers') first, an agent's versions last
+      const rank = (title: string) =>
+        title === "Other versions"
+          ? 2
+          : members.some((value) => value.folder === title && value.open)
+            ? 0
+            : 1;
+      folders.sort((a, b) => rank(a) - rank(b));
       for (const title of folders) {
         const inside = members.filter((value) => value.folder === title);
         const key = folderKey(inside[0]!);

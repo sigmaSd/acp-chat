@@ -318,7 +318,13 @@ function modelValues(session: Session): unknown[] {
       value: model.value,
       name: where.name,
       ...(model.about || model.title ? { description: model.about ?? model.title } : {}),
-      _meta: { acpChat: { label: where.label, ...(where.folder ? { folder: where.folder } : {}) } },
+      _meta: {
+        acpChat: {
+          label: where.label,
+          ...(where.folder ? { folder: where.folder } : {}),
+          ...(where.open ? { open: true } : {}),
+        },
+      },
     });
     groups.set(where.group, list);
   }
