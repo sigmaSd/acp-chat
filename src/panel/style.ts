@@ -151,7 +151,10 @@ form { position: relative; display: flex; flex-direction: column; padding: .2rem
 .models input[type=search] { font: inherit; font-size: .88rem; color: inherit; padding: .4rem .6rem;
   background: var(--_surface); border: 1px solid var(--_line); border-radius: 8px; }
 .models .free { display: flex; align-items: center; gap: .35rem; font-size: .8rem; color: var(--_muted); }
-.models ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+.models ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; }
+/* a long id-like name ("claude/claude-haiku-4-5-20251001") wraps rather than widening the list */
+.models .name { min-width: 0; overflow-wrap: anywhere; }
 .models li { display: flex; align-items: baseline; gap: .45rem; padding: .35rem .5rem; border-radius: 7px;
   cursor: pointer; font-size: .86rem; }
 .models li.active { background: var(--_accent-soft); }

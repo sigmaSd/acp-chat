@@ -1,12 +1,38 @@
 // The model list (element.ts): a box above the message to search, since an agent can offer dozens (opencode's
 // providers), with "Free only" when the agent says which are free (remembered). ↑ ↓ and Enter pick, Esc
 // closes. The agent's note on the list, if any, ends it (the local agent: "pc is off").
+//
+// On a touch screen the search box isn't focused when the list opens: that would bring up the phone's keyboard,
+// which covers half the list, though most picks are a tap. The list's height is what fits above the message,
+// inside the chat element and whatever clips it (a sheet around it), so its top and search box are never cut off.
 
 import type { SessionOption } from "../agent.ts";
 import type { Say } from "./types.ts";
 
 /** "Free only" in the model list, as left last. */
 const FREE_KEY = "acp-chat-free-only";
+
+/** A touch screen, where focusing a text box brings up the keyboard. */
+const touch = () => matchMedia("(pointer: coarse)").matches;
+
+/**
+ * How high `el` may reach: the top of the chat element it's in (what's above it, like a sheet's grip and
+ * rounded corners, isn't the list's), and of what clips it (ancestors that don't let it overflow, across
+ * shadow roots), else the window's.
+ */
+function clipTop(el: Element): number {
+  const up = (node: Element): Element | null =>
+    node.parentElement ?? (node.getRootNode() as Partial<ShadowRoot>).host ?? null;
+  const host = (el.getRootNode() as Partial<ShadowRoot>).host;
+  let top = host ? host.getBoundingClientRect().top : 0;
+  for (let node = up(el); node; node = up(node)) {
+    const style = getComputedStyle(node);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+      top = Math.max(top, node.getBoundingClientRect().top);
+    }
+  }
+  return top;
+}
 
 /** Opens the list in `box` for `option`; `pick` gets the value chosen, `close` closes it. */
 export function openModels(
@@ -97,7 +123,7 @@ export function openModels(
     }
     active = 0;
     draw();
-    search.focus();
+    if (!touch()) search.focus();
   });
   search.addEventListener("keydown", (event) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -126,5 +152,14 @@ export function openModels(
   if (!shown.some((value) => value.value === option.current)) active = 0;
   box.hidden = false;
   button.setAttribute("aria-expanded", "true");
-  search.focus();
+  // as tall as fits above the message (again when the keyboard comes or goes), up to the stylesheet's limit
+  const fit = () => {
+    if (box.hidden) return removeEventListener("resize", fit);
+    box.style.maxHeight = "";
+    const room = box.getBoundingClientRect().bottom - clipTop(box) - 8;
+    box.style.maxHeight = `min(${getComputedStyle(box).maxHeight}, ${Math.max(room, 120)}px)`;
+  };
+  fit();
+  addEventListener("resize", fit);
+  if (!touch()) search.focus();
 }
