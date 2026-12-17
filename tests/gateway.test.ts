@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import type { AgentSpec, Setup } from "../src/agent.ts";
-import { gateway, type Gateway, type GatewayOptions } from "../src/gateway.ts";
+import { activity, gateway, type Gateway, type GatewayOptions } from "../src/gateway.ts";
 import type { TailscaleRunner } from "@sigmasd/tailnet";
 
 const fakeAgent = new URL("./_fake-agent.ts", import.meta.url).pathname;
@@ -54,6 +54,7 @@ async function read(response: Response) {
   let error: string | null = null;
   let role: string | null = null;
   const calls: { id: string; name: string; arguments: string }[] = [];
+  const statuses: string[] = [];
   for (const line of raw.split("\n")) {
     if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
     const data = JSON.parse(line.slice(6));
@@ -64,6 +65,7 @@ async function read(response: Response) {
     content += choice.delta.content ?? "";
     reasoning += choice.delta.reasoning_content ?? "";
     finish = choice.finish_reason ?? finish;
+    if (typeof choice.delta.status === "string") statuses.push(choice.delta.status);
     for (const call of choice.delta.tool_calls ?? [])
       calls[call.index] = { id: call.id, name: call.function.name, arguments: call.function.arguments };
   }
@@ -75,6 +77,7 @@ async function read(response: Response) {
     error,
     role,
     calls,
+    statuses,
     done: raw.trimEnd().endsWith("data: [DONE]"),
   };
 }
@@ -263,6 +266,19 @@ test("setAgents: an agent whose adapter comes after the start is listed and aske
     expect((await listed(served)).map((model) => model.id)).toEqual(["fake", "fake/mini", "fake/large"]);
     const gone = await post(served, { model: "later", messages: [user("hello")] });
     expect(gone.status).toBe(404);
+  } finally {
+    await served.close();
+  }
+});
+
+test('gateway: while the agent uses a tool, the stream says which in `status`, then "" once it\'s done', async () => {
+  const served = await start();
+  try {
+    // Claude's call (its arguments in an update without a title), then Codex's
+    const used = await read(await post(served, { model: "fake", stream: true, messages: [user("calls")] }));
+    expect(used.statuses).toEqual(["digest: thread", "", "digest: sql", ""]);
+    const plain = await read(await post(served, { model: "fake", stream: true, messages: [user("hello")] }));
+    expect(plain.statuses).toEqual([]);
   } finally {
     await served.close();
   }
@@ -1073,4 +1089,13 @@ test("tailnet: off by default, turned on and off while the gateway runs", async 
   } finally {
     await served.close();
   }
+});
+
+test("gateway: a tool's status names the client's own tools alone, another server's as server: tool", () => {
+  expect(activity("mcp__device__write_page")).toBe("write_page");
+  expect(activity("device: write_page")).toBe("write_page");
+  expect(activity("mcp.device.write_page")).toBe("write_page");
+  expect(activity("device.write_page")).toBe("write_page");
+  expect(activity("mcp__digest__thread")).toBe("digest: thread");
+  expect(activity("Read src/app.ts")).toBe("Read src/app.ts");
 });

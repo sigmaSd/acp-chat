@@ -14,7 +14,11 @@
 //   POST /v1/chat/completions    OpenAI's chat request, streamed (server-sent events) or not: the answer's text,
 //                                the agent's thinking as `reasoning_content` (as llama-server sends it), and
 //                                calls to the client's tools as `tool_calls`; `reasoning_effort` sets the
-//                                model's effort (its thought_level option), one of the levels listed
+//                                model's effort (its thought_level option), one of the levels listed. While
+//                                the agent uses a tool, streamed answers say so in a `status` field of the
+//                                delta (the tool's title: "Read src/app.ts", or a client tool's name while the
+//                                agent writes its arguments), "" once it's done: clients that don't know the
+//                                field skip it
 //   POST /v1/conversations/<id>/cancel   stops the turn of the conversation with that x-conversation id
 //   GET  /health
 //
@@ -1608,6 +1612,16 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
   };
 }
 
+/** A tool call's title as a client shows it: the client's own tools by their name alone (Claude's
+ * "device: x", mcp__device__x, Codex's mcp.device.x or device.x → x), another server's as "server: tool", the agent's own as it titles them. */
+export function activity(title: string): string {
+  const name = title.replace(/^mcp(?:__|\.)/, "");
+  const own = new RegExp(`^${SERVER}(?:__|\\.|: )`);
+  if (own.test(name)) return name.replace(own, "").trim();
+  if (name !== title) return name.replace(/^([\w-]+)(?:__|\.)(\w)/, "$1: $2").trim();
+  return title.trim();
+}
+
 /** One answer going out: as server-sent events (stream: true) or, at its end, as one JSON body. */
 class Answer {
   #res: ServerResponse;
@@ -1619,6 +1633,9 @@ class Answer {
   #reasoning = "";
   #finish: string | null = null;
   #message: string | undefined;
+  #status = "";
+  /** The agent's calls under way, by id: their titles as shown. */
+  #tools = new Map<string, string>();
   #keepAlive: NodeJS.Timeout | null = null;
   #lastWrite = 0;
   ended = false;
@@ -1663,6 +1680,13 @@ class Answer {
     } else if (event.type === "thought") {
       this.#reasoning += event.text;
       if (this.#stream && event.text) this.#chunk({ reasoning_content: event.text });
+    } else if (event.type === "tool") {
+      // what the agent is doing, for a client to show while no text comes (a long tool call's arguments)
+      if (event.status === "completed" || event.status === "failed") this.#tools.delete(event.id);
+      else if (event.title) this.#tools.set(event.id, activity(event.title));
+      const status = [...this.#tools.values()].at(-1) ?? "";
+      if (this.#stream && status !== this.#status) this.#chunk({ status });
+      this.#status = status;
     } else if (event.type === "end") {
       this.#finish = FINISH[event.stopReason] ?? "stop";
     }
