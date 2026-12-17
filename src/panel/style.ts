@@ -121,6 +121,13 @@ form { position: relative; display: flex; flex-direction: column; padding: .2rem
   border-radius: 16px; background: var(--_surface); }
 /* images pasted into the message, until it goes: thumbnails, each with ✕ */
 .pasted { display: flex; flex-wrap: wrap; gap: .35rem; padding: .1rem .15rem 0; }
+.queued { display: flex; flex-direction: column; gap: .35rem; margin-bottom: .4rem; }
+.queued-item { display: flex; align-items: center; gap: .25rem; border-radius: 1rem; background: var(--_surface); border: 1px solid color-mix(in srgb, currentColor 12%, transparent); }
+.queued-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: .1rem; text-align: start; font: inherit; color: inherit; background: none; border: 0; padding: .4rem .2rem .4rem .9rem; cursor: pointer; }
+.queued-state { font-size: .75rem; opacity: .65; }
+.queued-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; }
+.unqueue { background: none; border: 0; color: inherit; opacity: .6; cursor: pointer; padding: .4rem .7rem; font: inherit; }
+.unqueue:hover { opacity: 1; }
 .thumb { position: relative; display: block; }
 .thumb img { display: block; height: 3.5rem; max-width: 7rem; object-fit: cover; border: 1px solid var(--_line);
   border-radius: 8px; }

@@ -65,6 +65,7 @@ import {
   STOP_ICON,
 } from "./panel/icons.ts";
 import { Pasted, Recall } from "./panel/composer.ts";
+import { Queue, type Queued } from "./panel/queue.ts";
 import { openModels } from "./panel/models.ts";
 import { STYLE } from "./panel/style.ts";
 import type {
@@ -173,6 +174,7 @@ export class AcpChat extends HTMLElement {
   #dictation: Dictation;
   #recall: Recall;
   #pasted: Pasted;
+  #queue: Queue;
   #agentsLoaded: Promise<void> = Promise.resolve();
   /** The words shown: the page's language's, with the page's own changes. */
   #words: Strings = ENGLISH;
@@ -202,6 +204,7 @@ export class AcpChat extends HTMLElement {
     <span class="settings"></span>
   </div>
   <div class="mic-setup" role="status" hidden></div>
+  <div class="queued" hidden></div>
   <div class="card">
     <div class="pasted" hidden></div>
     <textarea rows="1" dir="auto"></textarea>
@@ -225,6 +228,7 @@ export class AcpChat extends HTMLElement {
     this.#choices = root.querySelector(".choices")!;
     this.#recall = new Recall(this.#input);
     this.#pasted = new Pasted(this.#input, root.querySelector(".pasted")!, this.#say);
+    this.#queue = new Queue(root.querySelector(".queued")!, this.#say, (message) => this.#takeBack(message));
     root.querySelector(".pill")!.addEventListener("click", () => this.#toggleChoices());
     this.#choices.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && this.#models.hidden) {
@@ -288,14 +292,18 @@ export class AcpChat extends HTMLElement {
 
     root.querySelector("form")!.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (this.#answering) this.stop();
+      // while an answer is written, the button is Stop, or Send when something is typed (it then waits)
+      if (this.#answering && !this.#hasTyped()) this.stop();
       else this.#typed();
     });
     this.#input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
-        if (!this.#answering) this.#typed();
+        this.#typed();
       }
+    });
+    this.#input.addEventListener("input", () => {
+      if (this.#answering) this.#drawSend(!this.#hasTyped());
     });
     // Typing is coming: open the conversation now, so its settings show and the first answer starts sooner.
     this.#input.addEventListener("focus", () => {
@@ -425,6 +433,9 @@ export class AcpChat extends HTMLElement {
     this.#answering.abort();
     this.#answering = null;
     this.#busy(false);
+    // what was sent meanwhile comes back into the box, to send again or not
+    const waiting = this.#queue.take();
+    if (waiting) this.#takeBack(waiting);
   }
 
   /**
@@ -459,6 +470,7 @@ export class AcpChat extends HTMLElement {
     this.#busy(true);
     const generation = this.#generation;
     const sent = Date.now();
+    let failed = false;
 
     try {
       const session = this.#session ?? (await (this.#opening ??= this.#open()));
@@ -522,6 +534,7 @@ export class AcpChat extends HTMLElement {
             } else if (event.type === "app") {
               view.app(event.id, event.data);
             } else if (event.type === "end" && event.stopReason !== "end_turn") {
+              if (event.stopReason === "cancelled") failed = true;
               this.#note(
                 event.stopReason === "cancelled"
                   ? this.#say("stopped")
@@ -549,6 +562,7 @@ export class AcpChat extends HTMLElement {
         const line = bubble.appendChild(document.createElement("p"));
         line.className = "error";
         line.textContent = (error as Error).message;
+        failed = true;
         // The next message goes to the same conversation: the server opens it again if its agent stopped
         // (from the saved chat), or the panel starts a new one if the server lost it.
       }
@@ -563,6 +577,8 @@ export class AcpChat extends HTMLElement {
       if (this.#answering === answering) {
         this.#answering = null;
         this.#busy(false);
+        if (failed) this.#queue.failed();
+        else this.#sendQueued();
       }
     }
   }
@@ -737,6 +753,9 @@ export class AcpChat extends HTMLElement {
    * to forget it would stop the answer). Where chats aren't saved, nobody would see it: it's stopped.
    */
   #leave(): void {
+    // messages waiting for the answer belong to this chat: back into the box
+    const waiting = this.#queue.take();
+    if (waiting) this.#takeBack(waiting);
     if (this.#answering && this.#saving) {
       this.#answering = null;
       this.#busy(false);
@@ -939,6 +958,7 @@ export class AcpChat extends HTMLElement {
       if (this.#answering === waiting) {
         this.#answering = null;
         this.#busy(false);
+        if (!waiting.signal.aborted) this.#sendQueued();
       }
     }
   }
@@ -1053,9 +1073,45 @@ export class AcpChat extends HTMLElement {
    * either way. Images without a word: a question about them.
    */
   #typed(): void {
-    let text = this.#input.value.trim();
+    const text = this.#input.value.trim();
+    if (!text && this.#pasted.count === 0) return;
     const images = this.#pasted.take();
     this.#recall.sent(text);
+    if (this.#answering) {
+      // sent when the answer ends (queue.ts)
+      this.#queue.add({ text, images });
+      this.#input.value = "";
+      this.#drawSend(true);
+      return;
+    }
+    this.#deliver(text, images);
+  }
+
+  /** Something in the box to send: text, or images pasted. */
+  #hasTyped(): boolean {
+    return this.#input.value.trim() !== "" || this.#pasted.count > 0;
+  }
+
+  /** The messages that waited for the answer, sent as one now that it ended. */
+  #sendQueued(): void {
+    const waiting = this.#queue.take();
+    if (!waiting) return;
+    // what's being typed meanwhile stays in the box (sending empties it)
+    const typed = this.#input.value;
+    this.#deliver(waiting.text, waiting.images);
+    this.#input.value = typed;
+  }
+
+  /** Messages taken back from the queue, into the box before what's typed there. */
+  #takeBack(message: Queued): void {
+    this.#input.value = [message.text, this.#input.value.trim()].filter(Boolean).join("\n\n");
+    if (message.images.length > 0) this.#pasted.add(message.images);
+    if (this.#answering) this.#drawSend(!this.#hasTyped());
+    this.#input.focus();
+  }
+
+  /** A message the user wrote, sent: the page's "send" event first, which may take it over. */
+  #deliver(text: string, images: Blob[]): void {
     const event = new CustomEvent("send", { detail: { text, images }, cancelable: true });
     if (!this.dispatchEvent(event)) {
       this.#input.value = "";

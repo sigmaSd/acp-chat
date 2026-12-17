@@ -93,6 +93,10 @@ export const ENGLISH = {
   images: "{count} image(s)",
   nothingAsked: "(nothing asked)",
   removeImage: "Remove this image",
+  queuedWaiting: "Sent when the answer ends",
+  queuedNotSent: "Not sent",
+  editQueued: "Back into the box, to change it",
+  removeQueued: "Don't send it",
   imageQuestion: "What does this image show?",
   imagesQuestion: "What do these images show?",
 };
@@ -186,6 +190,10 @@ export const FRENCH: Strings = {
   images: "{count} image(s)",
   nothingAsked: "(rien demandé)",
   removeImage: "Retirer cette image",
+  queuedWaiting: "Envoyé à la fin de la réponse",
+  queuedNotSent: "Pas envoyé",
+  editQueued: "Le remettre dans la zone de saisie, pour le changer",
+  removeQueued: "Ne pas l'envoyer",
   imageQuestion: "Que montre cette image ?",
   imagesQuestion: "Que montrent ces images ?",
 };
@@ -277,6 +285,10 @@ export const ARABIC: Strings = {
   images: "{count} صورة",
   nothingAsked: "(لا سؤال)",
   removeImage: "إزالة هذه الصورة",
+  queuedWaiting: "يُرسل عند انتهاء الرد",
+  queuedNotSent: "لم يُرسل",
+  editQueued: "إعادته إلى مربع الكتابة لتعديله",
+  removeQueued: "عدم إرساله",
   imageQuestion: "ماذا تُظهر هذه الصورة؟",
   imagesQuestion: "ماذا تُظهر هذه الصور؟",
 };

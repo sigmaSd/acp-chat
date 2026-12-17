@@ -212,6 +212,47 @@ test("panel: a typed message fires a cancelable send event, which the page may t
   expect($(chat, ".user")).toBeNull(); // not sent by the panel
 });
 
+test("panel: a message typed while an answer is written waits over the box, and goes when the answer ends", async () => {
+  const chat = await panel();
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  const answered = chat.send("slow");
+  await until(() => $(chat, ".send")!.classList.contains("stop"));
+  box.value = "and then?";
+  box.dispatchEvent(new Event("input"));
+  expect($(chat, ".send")!.classList.contains("stop")).toBe(false); // Send, for what's typed
+  box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  expect(box.value).toBe("");
+  expect($(chat, ".queued")!.hidden).toBe(false);
+  expect($(chat, ".queued-state")!.textContent).toBe("Sent when the answer ends");
+  expect($(chat, ".queued-text")!.textContent).toBe("and then?");
+  box.value = "still typing";
+  await answered;
+  await until(() => $$(chat, ".user").length === 2);
+  expect($$(chat, ".user").map((m) => m.textContent)).toEqual(["slow", "and then?"]);
+  expect($(chat, ".queued")!.hidden).toBe(true);
+  expect(box.value).toBe("still typing"); // what's typed meanwhile stays
+});
+
+test("panel: Stop brings the messages that waited back into the box", async () => {
+  const chat = await panel();
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  void chat.send("wait");
+  await until(() => $(chat, ".send")!.classList.contains("stop"));
+  for (const text of ["first", "second"]) {
+    box.value = text;
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  }
+  expect($$(chat, ".queued-item")).toHaveLength(2);
+  // ✕ takes one off before it goes
+  $(chat, ".unqueue")!.click();
+  expect($$(chat, ".queued-text").map((t) => t.textContent)).toEqual(["second"]);
+  box.value = "third";
+  chat.stop();
+  expect(box.value).toBe("second\n\nthird");
+  expect($(chat, ".queued")!.hidden).toBe(true);
+  expect($$(chat, ".user")).toHaveLength(1);
+});
+
 test("panel: tool calls in the page's words; one the page hides isn't shown", async () => {
   const chat = await panel();
   const seen: ToolEvent[] = [];
