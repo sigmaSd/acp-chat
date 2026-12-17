@@ -114,6 +114,37 @@ test("server: one message at a time; cancel stops the answer, and the next messa
   }
 });
 
+test("server: `answering` is told when each answer starts and ends, stopped ones too", async () => {
+  const told: string[] = [];
+  const server = chatServer({
+    agents: [fake],
+    cwd,
+    setup,
+    answering: () => {
+      told.push("start");
+      return () => told.push("end");
+    },
+  });
+  try {
+    const created = await server.handle(call("sessions", { json: { agent: "fake" } }));
+    const { id } = (await created!.json()) as { id: string };
+    await events((await server.handle(call(`sessions/${id}/messages`, { json: { text: "hello" } })))!);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(told).toEqual(["start", "end"]);
+    const waiting = events(
+      (await server.handle(call(`sessions/${id}/messages`, { json: { text: "wait" } })))!,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(told).toEqual(["start", "end", "start"]);
+    await server.handle(call(`sessions/${id}/cancel`, { json: {} }));
+    await waiting;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(told).toEqual(["start", "end", "start", "end"]);
+  } finally {
+    server.close();
+  }
+});
+
 test("server: refuses form posts, unknown agents and agents that can't start, with a reason", async () => {
   const server = chatServer({ agents: [fake, missing], cwd, setup });
   try {

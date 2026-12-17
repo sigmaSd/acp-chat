@@ -85,6 +85,11 @@ export type ChatServerOptions = {
    */
   store?: string | Store;
   /**
+   * Called when an answer starts; the function it returns, when the answer ends (stopped or failed too). For
+   * work that must go on meanwhile: on Android, nodeapk's `busy` keeps the app running in the background.
+   */
+  answering?: () => (() => void) | void;
+  /**
    * Speech to text for the panel's microphone (./speech.ts: transcribe.cpp, on this computer). Without it, no
    * microphone.
    * Stopped on close if it has a close().
@@ -656,7 +661,10 @@ export function chatServer(options: ChatServerOptions): ChatServer {
       at: Date.now(),
     });
     save(conversation.chat);
-    return new Response(answer(conversation, message, images, save, store !== null), {
+    const stream = answer(conversation, message, images, save, store !== null);
+    const ended = options.answering?.();
+    if (ended) void conversation.finished.then(ended);
+    return new Response(stream, {
       headers: {
         "content-type": "application/x-ndjson; charset=utf-8",
         "cache-control": "no-store",
