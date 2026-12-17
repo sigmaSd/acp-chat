@@ -64,6 +64,15 @@ export type LocalModel = {
    * known yet.
    */
   thinking?: Thinking | null;
+  /**
+   * acp-chat's gateway's: the agent it's one of ("claude"), the agent's name for it ("Opus 5.5") and line about
+   * it, and on the agent's own entry ("claude") the model a session opens with ("opus"). The model list groups by
+   * them (src/model-groups.ts).
+   */
+  agent?: string;
+  title?: string;
+  about?: string;
+  opens?: string;
 };
 
 /**
@@ -280,7 +289,16 @@ class HttpError extends Error {
 
 type ListedModel = {
   id?: unknown;
-  meta?: { n_ctx?: unknown; ready?: unknown; kind?: unknown; efforts?: unknown };
+  meta?: {
+    n_ctx?: unknown;
+    ready?: unknown;
+    kind?: unknown;
+    efforts?: unknown;
+    agent?: unknown;
+    title?: unknown;
+    description?: unknown;
+    model?: unknown;
+  };
   status?: { value?: unknown };
 };
 
@@ -298,8 +316,20 @@ async function modelsOf(server: LocalServer, timeout: number): Promise<LocalMode
       if (typeof entry.meta?.ready === "boolean") model.ready = entry.meta.ready;
       else if (typeof entry.status?.value === "string") model.ready = entry.status.value === "loaded";
       const efforts = gatewayEfforts(entry.meta?.efforts);
-      if (efforts) {
+      if (typeof entry.meta?.agent === "string" && entry.meta.agent) {
         // acp-gateway's: an agent's model, its efforts listed; there's no /props to ask
+        const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+        model.agent = entry.meta.agent;
+        const named = {
+          title: text(entry.meta.title),
+          about: text(entry.meta.description),
+          opens: text(entry.meta.model),
+        };
+        for (const [key, value] of Object.entries(named)) if (value) Object.assign(model, { [key]: value });
+        model.thinking = efforts;
+        return model;
+      }
+      if (efforts) {
         model.thinking = efforts;
         return model;
       }

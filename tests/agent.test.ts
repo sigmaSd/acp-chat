@@ -201,8 +201,8 @@ test("settings: a session lists the agent's settings, applies the spec's own, an
       ["mode", "mode", "read-only"],
     ]);
     expect(session.options[0]!.values).toEqual([
-      { value: "mini", name: "Mini", description: undefined },
-      { value: "large", name: "Large", description: "slow" },
+      { value: "mini", name: "Mini", description: undefined, group: "Small" },
+      { value: "large", name: "Large", description: "slow", group: "Big" },
     ]);
     await session.setOption("model", "large");
     expect(session.options[0]!.current).toBe("large");

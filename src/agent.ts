@@ -49,7 +49,18 @@ export type SessionOption = {
   /** What kind of setting: "model", "thought_level" (effort), "mode", "speed"… */
   category: string;
   current: string;
-  values: { value: string; name: string; description?: string; free?: boolean; images?: boolean }[];
+  values: {
+    value: string;
+    name: string;
+    description?: string;
+    free?: boolean;
+    images?: boolean;
+    /** The group it's listed in (ACP's option groups: the local agent's agents and servers), and its folder there. */
+    group?: string;
+    folder?: string;
+    /** Its short name, for the button showing the current one, when not `name`. */
+    label?: string;
+  }[];
   /** What the agent says of the setting as a whole (the local agent: why some models aren't there). */
   note?: string;
 };
@@ -619,21 +630,41 @@ type RawOption = {
   currentValue?: unknown;
   options?: RawValue[];
 };
-type RawValue = { value?: string; name?: string; description?: string; group?: string; options?: RawValue[] };
+type RawValue = {
+  value?: string;
+  name?: string;
+  description?: string;
+  group?: string;
+  options?: RawValue[];
+  _meta?: { acpChat?: { folder?: unknown; label?: unknown } };
+};
 
 /** ACP's select options, their groups flattened; other kinds (booleans) aren't offered to the app. */
 function parseOptions(raw: unknown[] | undefined): SessionOption[] {
   const options: SessionOption[] = [];
   for (const item of (raw ?? []) as RawOption[]) {
     if (item.type !== "select" || !item.id || typeof item.currentValue !== "string") continue;
+    const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
     const values = (item.options ?? [])
-      .flatMap((entry) => entry.options ?? [entry])
+      .flatMap((entry) =>
+        entry.options
+          ? entry.options.map((inner) => ({ ...inner, group: entry.name ?? entry.group }))
+          : [entry],
+      )
       .filter((entry): entry is RawValue & { value: string } => typeof entry.value === "string")
-      .map((entry) => ({
-        value: entry.value,
-        name: entry.name ?? entry.value,
-        description: entry.description,
-      }));
+      .map((entry) => {
+        const group = text(entry.group);
+        const folder = text(entry._meta?.acpChat?.folder);
+        const label = text(entry._meta?.acpChat?.label);
+        return {
+          value: entry.value,
+          name: entry.name ?? entry.value,
+          description: entry.description,
+          ...(group ? { group } : {}),
+          ...(folder ? { folder } : {}),
+          ...(label ? { label } : {}),
+        };
+      });
     options.push({
       id: item.id,
       name: item.name ?? item.id,

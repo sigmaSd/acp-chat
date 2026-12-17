@@ -779,7 +779,7 @@ test.skipIf(process.platform === "win32")(
         current: "server/fake",
         values: [
           { value: "server/fake", name: "fake" },
-          { value: "pc/Big", name: "Big · pc", description: "pc" },
+          { value: "pc/Big", name: "Big", group: "pc", label: "Big · pc" },
         ],
         note: "laptop2 is off",
       });

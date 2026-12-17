@@ -38,6 +38,7 @@
 import { randomUUID } from "node:crypto";
 import { connect, events, type McpClient, type McpServer, type McpTool } from "./local-mcp.ts";
 import { details, findLocal, type LocalModel, type LocalOptions } from "./local-models.ts";
+import { place, type GroupedModel } from "./model-groups.ts";
 import { RpcError, RpcPeer } from "./rpc.ts";
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -286,9 +287,43 @@ function thinkingSent(session: Session, model: LocalModel): Record<string, unkno
   return { chat_template_kwargs: { reasoning_effort: session.effort } };
 }
 
-/** A model's name as listed: with where it runs when that's another of the user's computers. */
-function nameOf(model: LocalModel): string {
-  return model.server.device ? `${model.id} · ${model.server.device}` : model.id;
+/** A model's server as the list names it: with the computer it runs on when that's another of the user's. */
+const whereOf = ({ server }: LocalModel) =>
+  server.device && server.label !== server.device ? `${server.label} · ${server.device}` : server.label;
+
+/**
+ * The model setting's values in ACP's groups (src/model-groups.ts: an agent's or a server's), each with the
+ * folder it goes in and its short label as `_meta.acpChat`; a single group's models unwrapped.
+ */
+function modelValues(session: Session): unknown[] {
+  const grouped: GroupedModel[] = session.models.map((model) => ({
+    value: model.value,
+    id: model.id,
+    where: whereOf(model),
+    ...(model.agent ? { agent: model.agent } : {}),
+    ...(model.title ? { title: model.title } : {}),
+    ...(model.about ? { about: model.about } : {}),
+    ...(model.opens ? { opens: model.opens } : {}),
+  }));
+  const groups = new Map<string, unknown[]>();
+  for (const [index, model] of grouped.entries()) {
+    const where = place(model, grouped);
+    const device = session.models[index]!.server.device;
+    // on the button, which computer it's on
+    if (device && !model.agent) where.label = `${where.label} · ${device}`;
+    // the current one stays listed, whatever it is
+    if (where.hidden && model.value !== session.model?.value) continue;
+    const list = groups.get(where.group) ?? [];
+    list.push({
+      value: model.value,
+      name: where.name,
+      ...(model.about || model.title ? { description: model.about ?? model.title } : {}),
+      _meta: { acpChat: { label: where.label, ...(where.folder ? { folder: where.folder } : {}) } },
+    });
+    groups.set(where.group, list);
+  }
+  if (groups.size === 1) return [...groups.values()][0]!;
+  return [...groups].map(([name, options]) => ({ group: name, name, options }));
 }
 
 function configOptions(session: Session): unknown[] {
@@ -303,11 +338,7 @@ function configOptions(session: Session): unknown[] {
       currentValue: session.model.value,
       // why some computers' models aren't there
       ...(session.notes.length ? { description: session.notes.join(" · ") } : {}),
-      options: session.models.map((model) => ({
-        value: model.value,
-        name: nameOf(model),
-        description: model.server.label,
-      })),
+      options: modelValues(session),
     },
     ...(levels.length > 1
       ? [

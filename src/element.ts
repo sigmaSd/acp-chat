@@ -682,7 +682,7 @@ export class AcpChat extends HTMLElement {
     button.type = "button";
     button.className = "model";
     const current = option.values.find((value) => value.value === option.current);
-    button.textContent = current?.name ?? option.current;
+    button.textContent = current?.label ?? current?.name ?? option.current;
     button.title = this.#say("chooseAnother", { value: option.current });
     button.disabled = this.#answering !== null;
     button.setAttribute("aria-haspopup", "listbox");
@@ -1124,7 +1124,7 @@ export class AcpChat extends HTMLElement {
     const parts = [this.#picker.selectedOptions[0]?.textContent ?? ""];
     for (const option of settings) {
       const value = option.values.find((candidate) => candidate.value === option.current);
-      if (value || option.current) parts.push(value?.name ?? option.current);
+      if (value || option.current) parts.push(value?.label ?? value?.name ?? option.current);
     }
     this.shadowRoot!.querySelector(".pill-text")!.textContent = parts.filter(Boolean).join(" · ");
   }

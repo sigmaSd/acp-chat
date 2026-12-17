@@ -158,6 +158,10 @@ form { position: relative; display: flex; flex-direction: column; padding: .2rem
 .models li { display: flex; align-items: baseline; gap: .45rem; padding: .35rem .5rem; border-radius: 7px;
   cursor: pointer; font-size: .86rem; }
 .models li.active { background: var(--_accent-soft); }
+.models li.group { cursor: default; padding: .55rem .5rem .2rem; font-size: .74rem; font-weight: 650;
+  color: var(--_muted); text-transform: uppercase; letter-spacing: .04em; }
+.models li.folder .name { color: var(--_muted); }
+.models li.inner { padding-inline-start: 1.4rem; }
 .models li[aria-selected="true"] .name { font-weight: 650; }
 .models li[aria-selected="true"] .name::after { content: " ✓"; color: var(--_accent); }
 .models .id { margin-left: auto; font-size: .72rem; color: var(--_muted); overflow: hidden; text-overflow: ellipsis;
