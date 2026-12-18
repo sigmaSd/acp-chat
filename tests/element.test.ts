@@ -212,6 +212,31 @@ test("panel: a typed message fires a cancelable send event, which the page may t
   expect($(chat, ".user")).toBeNull(); // not sent by the panel
 });
 
+test("panel: on a phone, sending and dragging the messages put the keyboard away; a computer keeps the box", async () => {
+  const chat = await panel();
+  const box = $(chat, "textarea") as HTMLTextAreaElement;
+  const coarse = (yes: boolean) =>
+    (globalThis.matchMedia = ((query: string) => ({
+      matches: yes && query === "(pointer: coarse)",
+    })) as never);
+  const focused = () => chat.shadowRoot!.activeElement === box;
+  const original = globalThis.matchMedia;
+  try {
+    coarse(false);
+    box.focus();
+    await type(chat, "on a computer");
+    expect(focused()).toBe(true);
+    coarse(true);
+    await type(chat, "on a phone");
+    expect(focused()).toBe(false);
+    box.focus();
+    $(chat, ".log")!.dispatchEvent(new Event("touchmove"));
+    expect(focused()).toBe(false);
+  } finally {
+    globalThis.matchMedia = original;
+  }
+});
+
 test("panel: a message typed while an answer is written waits over the box, and goes when the answer ends", async () => {
   const chat = await panel();
   const box = $(chat, "textarea") as HTMLTextAreaElement;

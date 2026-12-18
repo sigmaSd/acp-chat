@@ -108,6 +108,11 @@ const SETTINGS_KEY = "acp-chat-settings:";
 const MENUS_KEY = "acp-chat-menus:";
 const LABELS: Record<string, keyof Strings> = { model: "model", thought_level: "effort" };
 
+/** A phone or tablet: a finger is the main pointer, and the keyboard on screen takes half of it. */
+function touchScreen(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+}
+
 export class AcpChat extends HTMLElement {
   /** Which [refs] in answers become links (they stay plain text otherwise). */
   cite: Cite | null = null;
@@ -305,6 +310,9 @@ export class AcpChat extends HTMLElement {
     this.#input.addEventListener("input", () => {
       if (this.#answering) this.#drawSend(!this.#hasTyped());
     });
+    // A finger dragging the messages puts the keyboard away: you scroll back to read. (The log following an
+    // answer as it's written doesn't, nor a mouse wheel.)
+    this.#log.addEventListener("touchmove", () => this.#input.blur(), { passive: true });
     // Typing is coming: open the conversation now, so its settings show and the first answer starts sooner.
     this.#input.addEventListener("focus", () => {
       if (!this.#session && !this.#opening) this.#opening = this.#open();
@@ -1077,6 +1085,8 @@ export class AcpChat extends HTMLElement {
     if (!text && this.#pasted.count === 0) return;
     const images = this.#pasted.take();
     this.#recall.sent(text);
+    // on a phone the keyboard goes away, so the answer has the screen; a computer keeps typing in the box
+    if (touchScreen()) this.#input.blur();
     if (this.#answering) {
       // sent when the answer ends (queue.ts)
       this.#queue.add({ text, images });
