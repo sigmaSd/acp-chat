@@ -237,6 +237,32 @@ test("panel: on a phone, sending and dragging the messages put the keyboard away
   }
 });
 
+test("panel: an answer grows without moving what's read; the ↓ shows while there's more below", async () => {
+  const chat = await panel();
+  const log = $(chat, ".log")!;
+  const toEnd = $(chat, ".to-end") as HTMLButtonElement;
+  // happy-dom lays nothing out: a log 300px high, as tall as its messages say
+  let height = 200;
+  Object.defineProperty(log, "clientHeight", { get: () => 300 });
+  Object.defineProperty(log, "scrollHeight", { get: () => height });
+  expect(toEnd.hidden).toBe(true);
+  await type(chat, "a question");
+  log.scrollTop = 0; // reading from the top of the answer
+  height = 1000;
+  chat.shadowRoot!.querySelector(".agent")!.append("more of the answer"); // as the answer grows
+  log.dispatchEvent(new Event("scroll"));
+  expect(log.scrollTop).toBe(0);
+  expect(toEnd.hidden).toBe(false);
+  expect(toEnd.getAttribute("aria-label")).toBe("To the end");
+  let to = -1;
+  log.scrollTo = ((options: ScrollToOptions) => (to = options.top ?? -1)) as typeof log.scrollTo;
+  toEnd.click();
+  expect(to).toBe(1000);
+  log.scrollTop = 700;
+  log.dispatchEvent(new Event("scroll"));
+  expect(toEnd.hidden).toBe(true);
+});
+
 test("panel: a message typed while an answer is written waits over the box, and goes when the answer ends", async () => {
   const chat = await panel();
   const box = $(chat, "textarea") as HTMLTextAreaElement;

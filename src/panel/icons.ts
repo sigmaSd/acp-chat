@@ -14,6 +14,7 @@ export const MIC_ICON = ICON(
 );
 export const STOP_ICON = ICON('<rect x="6" y="6" width="12" height="12" rx="2"/>');
 export const SEND_ICON = ICON('<path d="M12 19V5M5 12l7-7 7 7"/>');
+export const TO_END_ICON = ICON('<path d="M12 5v14M19 12l-7 7-7-7"/>');
 export const HISTORY_ICON = ICON('<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l4 2"/>');
 export const NEW_ICON = ICON('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>');
 export const RESTORE_ICON = ICON('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/>');

@@ -231,6 +231,13 @@ textarea:placeholder-shown { unicode-bidi: isolate; direction: inherit; }
 select, button { font: inherit; font-size: .82rem; color: inherit; }
 select { max-width: 10rem; text-overflow: ellipsis; }
 select { background: var(--chat-bg, Canvas); border: 1px solid var(--_line); border-radius: 8px; padding: .28rem .45rem; }
+/* The ↓ over the box, while the log has more below what's on screen */
+.to-end { position: absolute; bottom: 100%; left: 50%; transform: translate(-50%, -.5rem); z-index: 1;
+  display: inline-flex; align-items: center; justify-content: center; width: 2.2rem; height: 2.2rem; padding: 0;
+  border: 1px solid var(--_line); border-radius: 50%; cursor: pointer; color: var(--chat-text, CanvasText);
+  background: var(--chat-bg, Canvas); box-shadow: 0 2px 8px rgb(0 0 0 / .18); }
+.to-end[hidden] { display: none; }
+.to-end svg { width: 16px; height: 16px; }
 /* Send: a round button; Stop while an answer is being written */
 .send { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; padding: 0;
   border: 0; border-radius: 50%; cursor: pointer; color: var(--chat-bg, Canvas); background: var(--_accent); }

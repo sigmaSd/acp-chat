@@ -63,6 +63,7 @@ import {
   RESTORE_ICON,
   SEND_ICON,
   STOP_ICON,
+  TO_END_ICON,
 } from "./panel/icons.ts";
 import { Pasted, Recall } from "./panel/composer.ts";
 import { Queue, type Queued } from "./panel/queue.ts";
@@ -145,6 +146,7 @@ export class AcpChat extends HTMLElement {
   /** The page's own words for tool calls. */
   describeTool: DescribeTool | null = null;
   #log: HTMLElement;
+  #toEnd: HTMLButtonElement;
   #input: HTMLTextAreaElement;
   #send: HTMLButtonElement;
   #picker: HTMLSelectElement;
@@ -203,6 +205,7 @@ export class AcpChat extends HTMLElement {
 <div class="log" role="log" aria-live="polite"><p class="hint"></p></div>
 <div class="past" hidden></div>
 <form>
+  <button type="button" class="to-end" hidden></button>
   <div class="models" hidden></div>
   <div class="choices" hidden>
     <label class="setting"><span class="agent-label"></span><select class="agents"></select></label>
@@ -226,6 +229,12 @@ export class AcpChat extends HTMLElement {
     this.#log = root.querySelector(".log")!;
     this.#hint = root.querySelector(".hint")!;
     this.#input = root.querySelector("textarea")!;
+    this.#toEnd = root.querySelector(".to-end")!;
+    // The ↓ while there's more below what's on screen: an answer grows without moving what's read.
+    this.#log.addEventListener("scroll", () => this.#drawToEnd(), { passive: true });
+    this.#toEnd.addEventListener("click", () =>
+      this.#log.scrollTo({ top: this.#log.scrollHeight, behavior: "smooth" }),
+    );
     this.#send = root.querySelector(".send")!;
     this.#picker = root.querySelector("select")!;
     this.#settings = root.querySelector(".settings")!;
@@ -363,6 +372,7 @@ export class AcpChat extends HTMLElement {
     };
     iconWithLabel(".history", HISTORY_ICON, say("historyTitle"));
     iconWithLabel(".new", NEW_ICON, say("newChatTitle"));
+    iconWithLabel(".to-end", TO_END_ICON, say("toEnd"));
     root.querySelector(".pill")!.setAttribute("aria-label", say("settingsMenu"));
     this.#drawSend(this.#answering !== null);
     this.#hint.textContent = this.getAttribute("hint") ?? say("hint");
@@ -462,8 +472,9 @@ export class AcpChat extends HTMLElement {
     thinking.className = "thinking";
     thinking.textContent = this.#say("thinking");
     // Sent: down to it and its "Thinking", wherever the log was (a long paste grew the box below and moved
-    // the bottom away), and the answer is followed from there.
+    // the bottom away). The answer then grows below without moving what's read: the ↓ goes on with it.
     this.#log.scrollTop = this.#log.scrollHeight;
+    this.#drawToEnd();
     let chat: string | null = null;
     const view = this.#view(bubble, thinking, true, Date.now(), () => chat);
     const calls = new Map<string, ToolEvent>();
@@ -1280,12 +1291,19 @@ export class AcpChat extends HTMLElement {
     });
   }
 
-  /** Runs a change, and keeps the log at the bottom if it was there (not if the user scrolled up to read). */
+  /**
+   * Runs a change to the log without moving what's read (an answer as it's written included): the ↓ shows
+   * while there's more below. Only the user moves the log, and sending goes down once to the message.
+   */
   #keepScrolled(change: () => void): void {
-    const log = this.#log;
-    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     change();
-    if (atBottom) log.scrollTop = log.scrollHeight;
+    this.#drawToEnd();
+  }
+
+  /** The ↓ over the box while the log has more below what's on screen. */
+  #drawToEnd(): void {
+    const log = this.#log;
+    this.#toEnd.hidden = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   }
 
   #url(path: string): string {
