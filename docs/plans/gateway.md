@@ -106,8 +106,18 @@ session's queue and starts the next response. The agent's events are read by the
 response, so nothing is lost between requests.
 
 **The result.** The next request's `tool` messages answer held calls by `tool_call_id` alone, whatever else
-changed in the history. A screenshot sent as a separate user message is folded into that call's result as
-an image.
+changed in the history.
+
+**What the user wrote meanwhile** (a message queued while the answer is written, a screenshot, the client's
+background work) comes as user messages after the results. The agent is told in the same turn, with ACP's
+`_session/steering`, once it says it has the results. Measured on 2026-12-27 (Claude, Codex, opencode, a call held
+1.5 s, then a result and a message):
+
+- in the tool's result: Claude and opencode refuse to do what it says, since a tool said it, not the user;
+- steered while the call waits: Claude moves the call to the background, and its result is lost to the answer;
+- `session/cancel`, then a prompt (what the gateway did until 0.7.4): the model reads that the user interrupted
+  it, and its last result may be lost;
+- steered once the results are in: both read, nothing interrupted, on Claude and Codex.
 
 **When the result doesn't come.**
 
@@ -116,8 +126,10 @@ an image.
   didn't answer" so the turn ends cleanly.
 - A result for a call that already timed out is put at the start of the next prompt as text ("The reminder you
   asked for earlier was made"), never run again.
-- Tool results followed by a new user message (the user tapped Stop during a confirm card, then wrote): the held
-  calls are answered, the turn cancelled (`session/cancel`), then the new message sent.
+- A user message that leaves a call without its result: the client gave the call up. The held calls are answered,
+  the turn cancelled (`session/cancel`), then the new message sent.
+- Stop while a call waits: the client says so, with `POST /v1/conversations/<id>/cancel`. The gateway doesn't guess
+  it from the messages.
 - A client that hands the chat on and never comes back (Llama Chat's `new_chat`): the held call times out as
   above. Llama Chat could send the result anyway; not needed for v1.
 - The phone's app killed mid-turn: the same timeout.
@@ -132,7 +144,8 @@ Fake agent over ACP, fake `tailscale`:
 - a tool call ends the response with `tool_calls`; the result resumes the turn by id, even with older results
   cut from the history; two calls together go out together, a late one starts the next response;
 - a call past its hold time is answered with the error, and its late result is sent as text;
-- Stop then a new message: calls answered, turn cancelled, the message sent;
+- a message after the results: told in the turn, nothing cancelled; a call left without its result: turn cancelled,
+  the message sent;
 - own device → answered; tagged or someone else's device → refused; a request with an `Origin` → refused;
 - the tool endpoint refuses a wrong token.
 

@@ -41,11 +41,14 @@
 // The client's tools. A request's `tools` become an MCP server the gateway serves to that session (on
 // 127.0.0.1, another port, a token per session). When the agent calls one, the answer ends with
 // `finish_reason: "tool_calls"` (calls within 100 ms go out together) while the agent waits; the next request's
-// `tool` messages answer the calls by `tool_call_id`, and the turn goes on in that response. A screenshot sent
-// as a user message right after the results is folded into the last result. A call the client doesn't answer
-// in time (`holdMs`) is answered "The user's device didn't answer"; its result, when it comes later, goes
-// before the next message as text, never run again. A new user message while calls wait: the calls are
-// answered as stopped, the turn cancelled, then the message sent.
+// `tool` messages answer the calls by `tool_call_id`, and the turn goes on in that response. User messages after
+// the results (what the user wrote meanwhile, a screenshot, what the client's own background work came to) are
+// told to the agent in that same turn, as messages (`Session.steer`): it read the results and goes on. They
+// don't stop it: only a Stop does (below). As part of a result they'd be a tool's words, which agents rightly
+// don't obey. A call the client doesn't answer in time (`holdMs`) is answered "The user's device didn't answer";
+// its result, when it comes later, goes before the next message as text, never run again. A user message that
+// leaves a call without its result gave the call up: the calls are answered as stopped, the turn cancelled, then
+// the message sent (so too with an agent that takes no message in a running turn).
 //
 // The providers' terms (the plan's section of that name): this serves the person signed in on this computer,
 // from their own devices, through the unmodified agents signed in by their own flows. So: 127.0.0.1, and, when
@@ -59,8 +62,8 @@
 //
 // Stop: a client that goes away mid-answer (Stop, a dropped connection) cancels the turn (session/cancel); the
 // session goes on with the next message. A turn that ended its answer with tool calls has no response to drop:
-// `POST /v1/conversations/<id>/cancel` stops it (and so does the conversation's next request that isn't its
-// tool results). While an answer waits its turn, starts its agent or thinks without output, a comment every
+// `POST /v1/conversations/<id>/cancel` stops it (and so does the conversation's next request that leaves
+// its calls without results). While an answer waits its turn, starts its agent or thinks without output, a comment every
 // 15 s keeps the client's read timeout from firing. A turn past `turnLimitMs` is stopped.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -191,6 +194,9 @@ function claudeWaiting(spec: AgentSpec): AgentSpec {
 
 /** Without a system message: the instructions a session gets. */
 const DEFAULT_INSTRUCTIONS = "You are a helpful assistant, chatting with the user.";
+/** How long the agent may take to say it has the results it was given, before it's told what the user wrote. */
+const SETTLE_MS = 1000;
+
 /** In a replay, each message at most, each tool result (characters), and the images kept. */
 const REPLAY_MESSAGE = 20_000;
 const REPLAY_TOOL = 2_000;
@@ -220,11 +226,9 @@ type Message = {
   text: string;
   images: Image[];
   hash: string;
-  /** A tool message's call, and its result for the agent (a screenshot sent after it folded in). */
+  /** A tool message's call, and its result for the agent. */
   callId?: string;
   result?: McpContent[];
-  /** A user message folded into the tool result before it: not a message of its own for the agent. */
-  folded?: boolean;
 };
 
 /** A chat request, read. */
@@ -267,6 +271,10 @@ type Turn = {
   ready: Call[];
   /** Calls without a result, sent or not. */
   held: Map<string, Call>;
+  /** The agent's tool calls that are over, as it says: it has their results. */
+  settled: number;
+  /** User messages the agent is still to be told in this turn: once no call waits. */
+  untold: Message[];
   ended: boolean;
   failure: Error | null;
   stopping: boolean;
@@ -888,6 +896,8 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
       events: [],
       ready: [],
       held: new Map(),
+      settled: 0,
+      untold: [],
       ended: false,
       failure: null,
       stopping: false,
@@ -924,6 +934,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
           }
           if (next.done) break;
           if (next.value.type === "end") log(`gateway: ${spec.label}: turn over (${next.value.stopReason})`);
+          if (next.value.type === "tool" && /^(completed|failed)$/.test(next.value.status)) turn.settled++;
           turn.events.push(next.value);
           notify(turn);
         }
@@ -936,6 +947,7 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         for (const call of turn.held.values()) call.answer([{ type: "text", text: "The turn ended." }], true);
         turn.held.clear();
         turn.ended = true;
+        keep(conversation, turn.untold.splice(0));
         conversation.turn = null;
         conversation.used = Date.now();
         if (conversation.id !== null && conversations.has(conversation)) {
@@ -1116,21 +1128,33 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         const { conversation } = waiting;
         const turn = conversation.turn!;
         const input = afterSeen(parsed.input, waiting.seen);
-        const results = !input.some((message) => message.role === "user" && !message.folded);
-        if (results) {
+        const words = input.filter((message) => message.role === "user");
+        // a call the client was sent, and gives no result for beside what the user wrote: given up
+        const answered = new Set(input.map((message) => message.callId));
+        const unsent = new Set(turn.ready.map((call) => call.id));
+        const left = [...turn.held.keys()].some((call) => !unsent.has(call) && !answered.has(call));
+        const goesOn = words.length === 0 || (!left && conversation.agent.steers);
+        if (goesOn) {
           // the turn goes on in its place in the agent's line, once the turn there now is over
           await Promise.race([resume(conversation, turn), aborted]);
           if (stop.signal.aborted) return stopTurn(conversation, turn, "The user stopped this.");
         }
-        deliver(conversation, turn, input, delivered);
+        const settled = turn.settled + deliver(conversation, turn, input, delivered);
         // mid-turn: nothing to wait for (an empty list: no more calls in this turn)
         if (conversation.serving) void setTools(conversation, parsed.tools);
-        if (results) {
-          conversation.typed = typedOf([...parsed.prior, ...parsed.input]);
-          await read(conversation, turn, answer, stop.signal);
-          return;
+        if (goesOn) {
+          turn.untold.push(...words);
+          const told = await Promise.race([tell(conversation, turn, settled), aborted.then(() => true)]);
+          if (stop.signal.aborted) return stopTurn(conversation, turn, "The user stopped this.");
+          if (told) {
+            conversation.typed = typedOf([...parsed.prior, ...parsed.input]);
+            await read(conversation, turn, answer, stop.signal);
+            return;
+          }
+          // the turn was over by then: what it said, and the message starts the next one
+          for (const event of turn.events.splice(0)) answer.event(event);
         }
-        // the user wrote again: the waiting calls are answered as stopped, the turn ends, the message goes next
+        // a call given up: the waiting ones are answered as stopped, the turn ends, the message goes next
         stopTurn(conversation, turn, "The user stopped this and wrote again.");
         await turn.finished;
         if (stop.signal.aborted) return;
@@ -1249,8 +1273,50 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
     return true;
   }
 
-  /** The request's tool results, given to the calls waiting for them; results for calls past theirs, kept. */
-  function deliver(conversation: Conversation, turn: Turn, input: Message[], delivered: Set<string>): void {
+  /**
+   * Tells the agent, in the turn it's in, what the user wrote after the calls' results; false when it can't be
+   * told (the turn is over). With another call still waiting, it's told after that one's result. First the agent
+   * has the results it was given (`settled` calls over): a message that comes before them, Claude reads with the
+   * call moved to the background, its result lost to the answer.
+   */
+  async function tell(conversation: Conversation, turn: Turn, settled: number): Promise<boolean> {
+    if (turn.untold.length === 0) return true;
+    const until = Date.now() + SETTLE_MS;
+    while (turn.settled < settled && !turn.ended && Date.now() < until) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, until - Date.now());
+        turn.waiters.add(() => (clearTimeout(timer), resolve()));
+      });
+    }
+    if (turn.held.size > 0) return true;
+    const words = turn.untold.splice(0);
+    if (words.length === 0) return true;
+    const notes = conversation.notes.splice(0);
+    const text = [...notes, inputText(words)].join("\n\n");
+    const images = conversation.agent.readsImages ? words.flatMap((message) => message.images) : [];
+    const told =
+      !turn.ended &&
+      !turn.stopping &&
+      (await conversation.session.steer(text, images).catch((error: Error) => {
+        log(`gateway: ${conversation.spec.label}: a message in the turn failed: ${error.message}`);
+        return false;
+      }));
+    if (told) log(`gateway: ${conversation.spec.label}: told what the user wrote meanwhile`);
+    else conversation.notes.unshift(...notes);
+    return told;
+  }
+
+  /** What the user wrote that its turn ended without being told: said before the next message. */
+  function keep(conversation: Conversation, words: Message[]): void {
+    const text = inputText(words);
+    if (text) conversation.notes.push(`[The user wrote this while you were working: ${text}]`);
+  }
+
+  /**
+   * The request's tool results, given to the calls waiting for them (how many); results for calls past theirs,
+   * kept.
+   */
+  function deliver(conversation: Conversation, turn: Turn, input: Message[], delivered: Set<string>): number {
     for (const message of input) {
       if (message.role !== "tool") continue;
       const held = turn.held.get(message.callId ?? "");
@@ -1261,7 +1327,9 @@ export async function gateway(options: GatewayOptions): Promise<Gateway> {
         delivered.add(held.id);
       }
     }
+    const given = delivered.size;
     lateResults(conversation, input, delivered);
+    return given;
   }
 
   /** Results for calls that timed out: kept to say as text before the next message, never run again. */
@@ -1975,15 +2043,6 @@ function parse(raw: unknown, rawTools: unknown): Parsed {
       ];
       read.images = [];
     }
-    // a screenshot sent right after a tool's result (Llama Chat's automatic message): part of that result
-    const previous = messages.at(-1);
-    if (role === "user" && images.length > 0 && previous?.role === "tool") {
-      previous.result!.push(
-        ...(text ? [{ type: "text" as const, text }] : []),
-        ...images.map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
-      );
-      read.folded = true;
-    }
     messages.push(read);
   }
   const last = messages.findLastIndex((message) => message.role === "assistant");
@@ -2024,10 +2083,9 @@ function afterSeen(input: Message[], seen: number): Message[] {
   return input.slice(at + 1);
 }
 
-/** What the session gets: the new messages' text (a folded screenshot went with its tool result). */
+/** What the session gets: the new messages' text. */
 function inputText(input: Message[]): string {
   return input
-    .filter((message) => !message.folded)
     .map((message) => message.text)
     .filter(Boolean)
     .join("\n\n");

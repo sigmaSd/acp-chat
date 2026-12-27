@@ -690,21 +690,89 @@ test("tools: two calls together go out together; a later one starts the next ans
   }
 });
 
-test("tools: a screenshot sent after a result is part of it; without an id the turn is found by its answer", async () => {
-  const served = await start();
+test("tools: what the user wrote after a result is told in the same turn, as theirs; nothing is stopped", async () => {
+  const log: string[] = [];
+  const served = await start({ log: (line) => log.push(line) });
   try {
+    // without an id: the turn is found by its answer
     const first = await ask(served, [user("use clock")]);
-    const done = await ask(served, [
+    const history = [
       user("use clock"),
       called(first.content, first.calls),
       result(first.calls[0].id, "opened"),
+    ];
+    const done = await ask(served, [
+      ...history,
       user([
         { type: "text", text: "The screen now:" },
         { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
       ]),
+      user("and hurry"),
     ]);
-    expect(done.content).toBe("clock said: opened\nThe screen now:\n[image]");
+    expect(done.content).toBe("clock said: opened; user said: The screen now:\n\nand hurry\n[image]");
+    expect(log.filter((line) => line.includes("turn over"))).toEqual(["gateway: Fake: turn over (end_turn)"]);
+    // the next message goes on in the same session, those two not sent again
+    const next = await ask(served, [
+      ...history,
+      user([
+        { type: "text", text: "The screen now:" },
+        { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } },
+      ]),
+      user("and hurry"),
+      assistant(done.content),
+      user("echo"),
+    ]);
+    expect(next.content).toBe("echo");
   } finally {
+    await served.close();
+  }
+});
+
+test("tools: with another call still waiting, what the user wrote is told after its result", async () => {
+  const served = await start();
+  const id = { "x-conversation": "later" };
+  try {
+    const first = await ask(served, [user("use2late clock alarm")], id);
+    expect(first.calls.map((call) => call.name)).toEqual(["clock"]);
+    await new Promise((resolve) => setTimeout(resolve, 400)); // the second call waits by now, not sent yet
+    const history = [
+      user("use2late clock alarm"),
+      called(first.content, first.calls),
+      result(first.calls[0].id, "5 pm"),
+      user("and hurry"),
+    ];
+    const next = await ask(served, history, id);
+    expect(next.calls.map((call) => call.name)).toEqual(["alarm"]);
+    const last = await ask(
+      served,
+      [...history, called(next.content, next.calls), result(next.calls[0].id, "set")],
+      id,
+    );
+    expect(last.content).toBe("clock said: 5 pm; alarm said: set; user said: and hurry");
+  } finally {
+    await served.close();
+  }
+});
+
+test("tools: an agent that takes no message in a running turn is stopped, then sent it", async () => {
+  process.env.FAKE_NO_STEER = "1";
+  const served = await start();
+  const id = { "x-conversation": "no-steer" };
+  try {
+    const first = await ask(served, [user("use clock")], id);
+    const after = await ask(
+      served,
+      [
+        user("use clock"),
+        called(first.content, first.calls),
+        result(first.calls[0].id, "5 pm"),
+        user("hello"),
+      ],
+      id,
+    );
+    expect(after.content).toBe("Hello");
+  } finally {
+    delete process.env.FAKE_NO_STEER;
     await served.close();
   }
 });
@@ -737,35 +805,15 @@ test("tools: a call past its hold time is answered with an error, and its late r
   }
 });
 
-test("tools: Stop then a new message: the waiting call is answered, the turn ends, the message goes on", async () => {
+test("tools: a message that leaves a call without its result gave it up: the turn ends, the message goes on", async () => {
   const served = await start();
-  const id = { "x-conversation": "stop-tools" };
+  const id = { "x-conversation": "left" };
   try {
     const before = (await ask(served, [user("session")], id)).content;
     const history = [user("session"), assistant(before), user("use clock")];
     const first = await ask(served, history, id);
-    // the user tapped Stop on the confirm card (a result came), then wrote
-    const after = await ask(
-      served,
-      [
-        ...history,
-        called(first.content, first.calls),
-        result(first.calls[0].id, "cancelled by the user"),
-        user("session"),
-      ],
-      id,
-    );
+    const after = await ask(served, [...history, called(first.content, first.calls), user("session")], id);
     expect(after.content).toBe(before);
-    // and without a result at all
-    const again = await ask(served, [user("again"), assistant("x"), user("use alarm")], {
-      "x-conversation": "stop-2",
-    });
-    const next = await ask(
-      served,
-      [user("again"), assistant("x"), user("use alarm"), called(again.content, again.calls), user("hello")],
-      { "x-conversation": "stop-2" },
-    );
-    expect(next.content).toBe("Hello");
   } finally {
     await served.close();
   }
@@ -1027,6 +1075,18 @@ test("gateway: cancel stops a conversation's turn waiting for tools at once; the
     // the client keeps the stopped answer as it showed it, and the chat goes on in the same session
     const next = await ask(served, [...history, assistant(first.content), user("session")], id);
     expect(next.content).toBe(session);
+    // or with the calls and what it says came of them
+    const again = await ask(
+      served,
+      [
+        ...history,
+        called(first.content, first.calls),
+        result(first.calls[0].id, "not done"),
+        user("session"),
+      ],
+      id,
+    );
+    expect(again.finish).toBe("stop");
   } finally {
     await served.close();
   }

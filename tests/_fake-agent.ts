@@ -15,12 +15,14 @@
 //   "busy"       takes 100 ms, then says how many answers ran at once at most in this process (busy=1)
 //   "use <tool> [<json>]"  says "Let me check.", asks permission for mcp__device__<tool>, calls it on the
 //                session's HTTP tool server and says what it answered (or that it was refused)
+//                A message steered in once it has the answers is said too: "; user said: …"
 //   "use2 <a> <b>"         calls two tools at once, then says both answers ("use2late": the second 300 ms later)
 //   "sneak"      asks permission for Bash, and says whether it got it
 //   "changes"    says how many tools/list_changed notices its tool server sent (on the GET stream every session
 //                opens to it, like Claude) and the tools it lists now: changes=1 tools=a,b
 //   anything else: echoes it
 // Sessions offer a model (in groups), an effort and a mode, changed with session/set_config_option.
+// FAKE_NO_STEER=1: it takes no message in a running turn.
 // FAKE_HANG=<method> (initialize, session/new): that request is never answered.
 
 import { connect, type McpServer } from "../src/local-mcp.ts";
@@ -96,6 +98,8 @@ function configOptions(sessionId: string) {
     { id: "fast", name: "Fast", category: "speed", type: "boolean", currentValue: false },
   ];
 }
+/** The turns using tools: what was steered into each, and whether a call still waits. */
+const steered = new Map<string, { said: string[]; waiting: boolean }>();
 let cancelled: (() => void) | null = null;
 let running = 0;
 let mostRunning = 0;
@@ -112,6 +116,7 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
           promptCapabilities: { image: process.env.FAKE_NO_IMAGES !== "1" },
           sessionCapabilities: { close: {} },
         },
+        _meta: { steering: { supported: process.env.FAKE_NO_STEER !== "1" } },
       };
     if (method === "session/new") {
       lastSession = params;
@@ -162,6 +167,13 @@ const peer: RpcPeer = new RpcPeer(process.stdin, process.stdout, {
         running--;
       }
     }
+    if (method === "_session/steering") {
+      const turn = steered.get(p.sessionId);
+      if (!turn) return { outcome: "promptRequired", reason: "noRunningTurn" };
+      const said = (p.prompt as { type: string; text?: string }[]).map((block) => block.text ?? "[image]");
+      turn.said.push(`${turn.waiting ? "too early, " : ""}user said: ${said.join("\n")}`);
+      return { outcome: "injected" };
+    }
     throw new Error(`fake agent: no ${method}`);
   },
   notification: (method) => {
@@ -202,6 +214,8 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
     }
     const client = await connect(server);
     const calls = use[1] === "use" ? [use[2]] : [use[2], use[3]];
+    const turn = { said: [] as string[], waiting: true };
+    steered.set(p.sessionId, turn);
     const answers = await Promise.all(
       calls.map(async (tool, index) => {
         // use2late: the second call a moment after the first
@@ -209,11 +223,18 @@ async function answer(p: Record<string, any>): Promise<{ stopReason: string }> {
         if (!(await ask(`mcp__device__${tool}`))) return `${tool} refused`;
         const args = use[1] === "use" && use[3] ? JSON.parse(use[3]) : {};
         const result = await client.call(tool, args);
+        peer.notify("session/update", {
+          sessionId: p.sessionId,
+          update: { sessionUpdate: "tool_call_update", toolCallId: `${tool}${index}`, status: "completed" },
+        });
         return `${tool}${result.error ? " failed" : " said"}: ${result.text}`;
       }),
     );
     client.close();
-    message("m2", answers.join("; "));
+    turn.waiting = false;
+    await new Promise((resolve) => setTimeout(resolve, 100)); // it thinks: a message can come in
+    steered.delete(p.sessionId);
+    message("m2", [...answers, ...turn.said].join("; "));
   } else if (text.endsWith("changes")) {
     const server = servers.get(p.sessionId)?.[0];
     const client = server ? await connect(server) : null;

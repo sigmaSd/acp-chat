@@ -165,6 +165,9 @@ type AgentCapabilities = {
   sessionCapabilities?: { close?: unknown };
 };
 
+/** ACP's extension to add a message to the running turn; an agent says it takes it in initialize's `_meta`. */
+const STEER = "_session/steering";
+
 type SessionUpdate = {
   sessionUpdate: string;
   configOptions?: unknown[];
@@ -224,6 +227,7 @@ export class Agent {
   /** Each tool call's title as the agent announced it, by call id: Codex asks permission without one. */
   #titles = new Map<string, string>();
   #capabilities: AgentCapabilities;
+  #steers = false;
 
   private constructor(
     spec: AgentSpec,
@@ -289,6 +293,7 @@ export class Agent {
       protocolVersion: number;
       agentInfo?: { name?: string; version?: string };
       agentCapabilities?: AgentCapabilities;
+      _meta?: { steering?: { supported?: boolean } } | null;
     };
     try {
       init = await Promise.race([
@@ -311,7 +316,13 @@ export class Agent {
     }
     const name = [init.agentInfo?.name, init.agentInfo?.version].filter(Boolean).join(" ") || spec.label;
     agent = new Agent(spec, options, prepared, name, child, peer, init.agentCapabilities ?? {});
+    agent.#steers = init._meta?.steering?.supported === true;
     return agent;
+  }
+
+  /** Whether a message can be added to a turn that is running (`Session.steer`). */
+  get steers(): boolean {
+    return this.#steers;
   }
 
   /** Whether the agent reads images sent with a message. */
@@ -589,10 +600,7 @@ export class Session {
     this.agent
       ._request<{ stopReason: string }>("session/prompt", {
         sessionId: this.id,
-        prompt: [
-          { type: "text", text: message },
-          ...images.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
-        ],
+        prompt: blocks(message, images),
       })
       .then(
         (result) => push({ type: "end", stopReason: result.stopReason }),
@@ -617,10 +625,35 @@ export class Session {
     }
   }
 
+  /**
+   * Adds the user's message to the answer being written, which goes on having read it. False when it can't be
+   * (no answer is being written any more, or the agent doesn't do this): send it with `prompt` then.
+   *
+   * Not while a tool call the agent made is waiting: Claude moves that call to the background to read the message
+   * at once, and its result no longer comes as the call's.
+   */
+  async steer(text: string, images: Image[] = []): Promise<boolean> {
+    if (!this.agent.steers || !this.#busy) return false;
+    const { outcome } = await this.agent._request<{ outcome?: string }>(STEER, {
+      sessionId: this.id,
+      prompt: blocks(text, images),
+      _meta: { steering: { idleBehavior: "promptRequired" } },
+    });
+    return outcome === "injected";
+  }
+
   /** Asks the agent to stop the current answer; the stream then ends with stopReason "cancelled". */
   cancel(): void {
     this.agent._notify("session/cancel", { sessionId: this.id });
   }
+}
+
+/** A message as ACP takes it. */
+function blocks(text: string, images: Image[]): Record<string, unknown>[] {
+  return [
+    { type: "text", text },
+    ...images.map((image) => ({ type: "image", mimeType: image.mimeType, data: image.data })),
+  ];
 }
 
 type RawOption = {
